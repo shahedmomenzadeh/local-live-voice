@@ -90,6 +90,26 @@ def build_transport_params(config: PipelineConfig) -> TransportParams:
     )
 
 
+def create_llm_service(config: PipelineConfig) -> OpenAILLMService:
+    """Create the OpenAI-compatible LLM service configured for low-latency Persian voice."""
+    return OpenAILLMService(
+        api_key=config.llm_api_key,
+        base_url=config.llm_base_url,
+        settings=OpenAILLMService.Settings(
+            model=config.llm_model,
+            temperature=config.llm_temperature,
+            max_tokens=config.llm_max_tokens,
+            extra={
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": config.llm_enable_thinking,
+                    }
+                }
+            },
+        ),
+    )
+
+
 def create_pipeline_task(
     transport: BaseTransport,
     config: PipelineConfig,
@@ -115,11 +135,7 @@ def create_pipeline_task(
         ava_model=get_shared_ava_model(config),
     )
 
-    llm_service = OpenAILLMService(
-        api_key=config.llm_api_key,
-        base_url=config.llm_base_url,
-        model=config.llm_model,
-    )
+    llm_service = create_llm_service(config)
 
     # Use Silero VAD only for Persian turn-taking (no English semantic turn detector),
     # with barge-in interruptions enabled.

@@ -27,6 +27,18 @@ def _env_int(name: str, default: int) -> int:
     return int(raw) if raw else default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    norm = raw.strip().lower()
+    if norm in ("1", "true", "yes", "on"):
+        return True
+    if norm in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 @dataclass(slots=True)
 class PipelineConfig:
     """Runtime settings for ASR, LLM, VAD, TTS, and WebRTC transport."""
@@ -42,6 +54,9 @@ class PipelineConfig:
     llm_model: str = "unsloth/gemma-4-E2B-it-GGUF:UD-IQ3_XXS"
     llm_api_key: str = "not-needed"
     llm_max_history_turns: int = 8
+    llm_enable_thinking: bool = False
+    llm_temperature: float = 0.7
+    llm_max_tokens: int = 256
     system_prompt: str = PERSIAN_SYSTEM_PROMPT
 
     tts_model_id: str = "xmanii/Ava-82M"
@@ -74,6 +89,9 @@ class PipelineConfig:
             ),
             llm_api_key=os.environ.get("LLM_API_KEY", "not-needed"),
             llm_max_history_turns=_env_int("LLM_MAX_HISTORY_TURNS", 8),
+            llm_enable_thinking=_env_bool("LLM_ENABLE_THINKING", False),
+            llm_temperature=_env_float("LLM_TEMPERATURE", 0.7),
+            llm_max_tokens=_env_int("LLM_MAX_TOKENS", 256),
             tts_model_id=os.environ.get("TTS_MODEL_ID", "xmanii/Ava-82M"),
             tts_device=os.environ.get("TTS_DEVICE", "auto"),
             vad_stop_secs=_env_float("VAD_STOP_SECS", 0.6),
