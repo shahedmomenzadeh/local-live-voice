@@ -172,19 +172,27 @@ class ContextTrimProcessor(FrameProcessor):
         self._max_turns = max(1, max_turns)
 
     @staticmethod
-    def _is_system_message(msg: object) -> bool:
+    def _msg_role(msg: object) -> str | None:
         if isinstance(msg, dict):
-            return msg.get("role") in ("system", "developer")
-        return getattr(msg, "role", None) in ("system", "developer")
+            return msg.get("role")
+        return getattr(msg, "role", None)
+
+    @classmethod
+    def _is_system_message(cls, msg: object) -> bool:
+        return cls._msg_role(msg) in ("system", "developer")
 
     def trim_messages(self, messages: list) -> list:
-        """Return a trimmed copy preserving system messages and recent turns."""
+        """Return a trimmed copy preserving system messages, recent turns, and tool pairing."""
         system_msgs = [m for m in messages if self._is_system_message(m)]
         dialog_msgs = [m for m in messages if not self._is_system_message(m)]
         max_dialog_msgs = self._max_turns * 2
         if len(dialog_msgs) <= max_dialog_msgs:
             return list(messages)
-        return system_msgs + dialog_msgs[-max_dialog_msgs:]
+        kept = list(dialog_msgs[-max_dialog_msgs:])
+        # Never leave orphaned leading tool-response messages without their preceding assistant tool_call.
+        while kept and self._msg_role(kept[0]) == "tool":
+            kept.pop(0)
+        return system_msgs + kept
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)

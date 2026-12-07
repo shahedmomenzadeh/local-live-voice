@@ -10,17 +10,20 @@ setup_local_env()
 import uvicorn  # noqa: E402
 from ava_tts import Ava  # noqa: E402
 from loguru import logger  # noqa: E402
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema  # noqa: E402
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema  # noqa: E402
 from pipecat.audio.vad.silero import SileroVADAnalyzer  # noqa: E402
 from pipecat.audio.vad.vad_analyzer import VADParams  # noqa: E402
 from pipecat.pipeline.pipeline import Pipeline  # noqa: E402
 from pipecat.pipeline.runner import PipelineRunner  # noqa: E402
 from pipecat.pipeline.task import PipelineParams, PipelineTask  # noqa: E402
-from pipecat.processors.aggregators.llm_context import LLMContext  # noqa: E402
+from pipecat.processors.aggregators.llm_context import NOT_GIVEN, LLMContext  # noqa: E402
 from pipecat.processors.aggregators.llm_response_universal import (  # noqa: E402
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments  # noqa: E402
+from pipecat.services.llm_service import LLMService  # noqa: E402
 from pipecat.services.openai.llm import OpenAILLMService  # noqa: E402
 from pipecat.services.tts_service import TTSService  # noqa: E402
 from pipecat.transports.base_transport import BaseTransport, TransportParams  # noqa: E402
@@ -37,6 +40,12 @@ from persian_voice.processors.persian_sanitizer import (  # noqa: E402
     ContextTrimProcessor,
     PersianSanitizerProcessor,
 )
+from persian_voice.services.agy_llm_service import AgyLLMService  # noqa: E402
+from persian_voice.services.approval_manager import get_approval_manager  # noqa: E402
+from persian_voice.services.harness_tools import (  # noqa: E402
+    build_harness_system_prompt,
+    build_harness_tools,
+)
 from persian_voice.services.multi_tts_service import MultiModelTTSService  # noqa: E402
 from persian_voice.services.shenava_stt import (  # noqa: E402
     ShenavaSTTService,
@@ -47,6 +56,7 @@ from persian_voice.services.tts_engines import (  # noqa: E402
     get_tts_registry,
     validate_model_voice,
 )
+from persian_voice.settings_store import SettingsStore, get_settings_store  # noqa: E402
 
 
 def get_shared_ava_model(config: PipelineConfig) -> Ava:
@@ -67,24 +77,81 @@ def build_transport_params(config: PipelineConfig) -> TransportParams:
     )
 
 
-def create_llm_service(config: PipelineConfig) -> OpenAILLMService:
-    """Create the OpenAI-compatible LLM service configured for low-latency Persian voice."""
-    return OpenAILLMService(
-        api_key=config.llm_api_key,
-        base_url=config.llm_base_url,
-        settings=OpenAILLMService.Settings(
-            model=config.llm_model,
-            temperature=config.llm_temperature,
-            max_tokens=config.llm_max_tokens,
-            extra={
-                "extra_body": {
-                    "chat_template_kwargs": {
-                        "enable_thinking": config.llm_enable_thinking,
-                    }
+def create_llm_service(
+    config: PipelineConfig,
+    *,
+    settings: dict | None = None,
+    system_prompt: str | None = None,
+) -> LLMService:
+    """Create the configured LLM service (Local OpenAI, Custom OpenAI, or Antigravity `agy`)."""
+    llm_cfg = (settings or {}).get("llm") or {}
+    provider = str(llm_cfg.get("provider") or "local").strip().lower()
+
+    if provider == "agy":
+        agy_cfg = llm_cfg.get("agy") or {}
+        workspace_dir = str(agy_cfg.get("workspace_dir") or config.project_root)
+        return AgyLLMService(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt or config.system_prompt,
+            model=str(agy_cfg.get("model") or ""),
+            effort=str(agy_cfg.get("effort") or ""),
+            mode=str(agy_cfg.get("mode") or "accept-edits"),
+            timeout_secs=float(agy_cfg.get("timeout_secs") or 180.0),
+            continue_session=bool(agy_cfg.get("continue_session", True)),
+            dangerously_skip_permissions=bool(agy_cfg.get("dangerously_skip_permissions", False)),
+        )
+
+    if provider == "custom":
+        prof = llm_cfg.get("custom") or {}
+        base_url = str(prof.get("base_url") or config.llm_base_url).strip() or config.llm_base_url
+        api_key = str(prof.get("api_key") or "").strip() or "not-needed"
+        model = str(prof.get("model") or config.llm_model).strip() or config.llm_model
+        temperature = float(prof.get("temperature") if prof.get("temperature") is not None else config.llm_temperature)
+        max_tokens = int(prof.get("max_tokens") if prof.get("max_tokens") is not None else config.llm_max_tokens)
+        send_kwargs = bool(prof.get("send_chat_template_kwargs", False))
+        enable_thinking = bool(prof.get("enable_thinking", False))
+    else:
+        prof = llm_cfg.get("local") or {}
+        base_url = str(prof.get("base_url") or config.llm_base_url).strip() or config.llm_base_url
+        api_key = str(prof.get("api_key") or config.llm_api_key or "not-needed").strip() or "not-needed"
+        model = str(prof.get("model") or config.llm_model).strip() or config.llm_model
+        temperature = float(prof.get("temperature") if prof.get("temperature") is not None else config.llm_temperature)
+        max_tokens = int(prof.get("max_tokens") if prof.get("max_tokens") is not None else config.llm_max_tokens)
+        send_kwargs = bool(prof.get("send_chat_template_kwargs", True))
+        enable_thinking = bool(prof.get("enable_thinking", config.llm_enable_thinking))
+
+    extra_kwargs = {}
+    if send_kwargs:
+        extra_kwargs["extra"] = {
+            "extra_body": {
+                "chat_template_kwargs": {
+                    "enable_thinking": enable_thinking,
                 }
-            },
+            }
+        }
+
+    return OpenAILLMService(
+        api_key=api_key,
+        base_url=base_url,
+        settings=OpenAILLMService.Settings(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **extra_kwargs,
         ),
     )
+
+
+async def prepare_session_tools(
+    settings: dict,
+    store: SettingsStore,
+) -> list[FunctionSchema]:
+    """Build workspace coding, memory, web-fetch, and discovered MCP tools for a session."""
+    provider = str((settings.get("llm") or {}).get("provider") or "local").strip().lower()
+    if provider == "agy":
+        # `agy` manages workspace and MCP tools natively inside its own CLI runtime.
+        return []
+    return await build_harness_tools(settings, store, get_approval_manager())
 
 
 def create_pipeline_task(
@@ -95,8 +162,22 @@ def create_pipeline_task(
     tts: TTSService | None = None,
     tts_model: str | None = None,
     tts_voice: str | None = None,
+    settings: dict | None = None,
+    tools: list[FunctionSchema] | None = None,
+    settings_store: SettingsStore | None = None,
 ) -> PipelineTask:
     """Assemble the Persian voice PipelineTask on top of a Pipecat transport."""
+    store = settings_store or get_settings_store(config.project_root)
+    effective_settings = settings if settings is not None else store.get_raw()
+    provider = str((effective_settings.get("llm") or {}).get("provider") or "local").strip().lower()
+    memory = store.read_memory()
+    full_system_prompt = build_harness_system_prompt(
+        config.system_prompt,
+        effective_settings,
+        memory,
+        is_agy=(provider == "agy"),
+    )
+
     stt_service = stt or ShenavaSTTService(
         model_dir=config.asr_model_dir,
         sample_rate=config.asr_sample_rate,
@@ -122,7 +203,11 @@ def create_pipeline_task(
             chunk_ms=config.tts_chunk_ms,
         )
 
-    llm_service = create_llm_service(config)
+    llm_service = create_llm_service(
+        config,
+        settings=effective_settings,
+        system_prompt=full_system_prompt,
+    )
 
     # Use Silero VAD only for Persian turn-taking (no English semantic turn detector),
     # with barge-in interruptions enabled.
@@ -144,8 +229,14 @@ def create_pipeline_task(
         ],
     )
 
+    context_tools = (
+        ToolsSchema(standard_tools=tools)
+        if tools and provider != "agy"
+        else NOT_GIVEN
+    )
     context = LLMContext(
-        messages=[{"role": "system", "content": config.system_prompt}]
+        messages=[{"role": "system", "content": full_system_prompt}],
+        tools=context_tools,
     )
     context_aggregator = LLMContextAggregatorPair(
         context,
@@ -193,6 +284,10 @@ async def bot(runner_args: RunnerArguments) -> None:
         )
 
     config = PipelineConfig.from_env()
+    store = get_settings_store(config.project_root)
+    settings = store.get_raw()
+    tools = await prepare_session_tools(settings, store)
+
     body = runner_args.body if isinstance(runner_args.body, dict) else {}
     transport = SmallWebRTCTransport(
         webrtc_connection=runner_args.webrtc_connection,
@@ -203,6 +298,9 @@ async def bot(runner_args: RunnerArguments) -> None:
         config,
         tts_model=body.get("tts_model"),
         tts_voice=body.get("tts_voice"),
+        settings=settings,
+        tools=tools,
+        settings_store=store,
     )
 
     @transport.event_handler("on_client_connected")

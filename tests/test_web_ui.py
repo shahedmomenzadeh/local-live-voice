@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
 from fastapi.testclient import TestClient
 
 from persian_voice.server import create_app
+from persian_voice.settings_store import SettingsStore
 
 
-def test_web_ui_routes_and_controls():
-    app = create_app()
+def test_web_ui_routes_and_controls(tmp_path: Path):
+    app = create_app(settings_store=SettingsStore(tmp_path, settings_path=tmp_path / "settings.json"))
     with TestClient(app) as client:
         for route in ("/", "/client", "/client/"):
             resp = client.get(route)
@@ -19,6 +23,8 @@ def test_web_ui_routes_and_controls():
                 'id="textInput"',
                 'id="voiceBtn"',
                 'id="voiceModal"',
+                'id="settingsBtn"',
+                'id="settingsModal"',
                 'id="logBtn"',
                 'id="connectBtn"',
                 'id="muteBtn"',
@@ -41,8 +47,8 @@ def test_web_ui_routes_and_controls():
         assert health_resp.json() == {"status": "ok"}
 
 
-def test_tts_picker_and_sample_endpoints():
-    app = create_app()
+def test_tts_picker_and_sample_endpoints(tmp_path: Path):
+    app = create_app(settings_store=SettingsStore(tmp_path, settings_path=tmp_path / "settings.json"))
     with TestClient(app) as client:
         models_resp = client.get("/api/tts/models")
         assert models_resp.status_code == 200
@@ -74,3 +80,75 @@ def test_tts_picker_and_sample_endpoints():
 
         # Restore default selection
         client.post("/api/tts/select", json={"model": "ava-82m", "voice": "ava"})
+
+
+def test_harness_settings_and_check_endpoints(tmp_path: Path):
+    store = SettingsStore(tmp_path, settings_path=tmp_path / "settings.json")
+    app = create_app(settings_store=store)
+    with TestClient(app) as client:
+        get_resp = client.get("/api/settings")
+        assert get_resp.status_code == 200
+        assert "settings" in get_resp.json()
+
+        post_resp = client.post(
+            "/api/settings",
+            json={
+                "llm": {
+                    "provider": "custom",
+                    "custom": {
+                        "base_url": "https://api.custom.local/v1",
+                        "api_key": "sk-custom-987654321",
+                        "model": "custom-model",
+                    },
+                }
+            },
+        )
+        assert post_resp.status_code == 200
+        pub = post_resp.json()["settings"]["llm"]["custom"]
+        assert pub["api_key_set"] is True
+        assert "••••" in pub["api_key_masked"]
+        assert "api_key" not in pub
+
+        with patch(
+            "persian_voice.server.check_openai_endpoint",
+            new=AsyncMock(
+                return_value={
+                    "ok": True,
+                    "status_code": 200,
+                    "latency_ms": 12.3,
+                    "models": ["custom-model"],
+                    "model_found": True,
+                    "error": "",
+                }
+            ),
+        ) as mock_check:
+            chk_resp = client.post("/api/llm/check", json={"profile": "custom"})
+            assert chk_resp.status_code == 200
+            assert chk_resp.json()["ok"] is True
+            mock_check.assert_awaited_once()
+            assert mock_check.call_args.args[1] == "sk-custom-987654321"
+
+        with patch(
+            "persian_voice.server.check_agy_status",
+            new=AsyncMock(
+                return_value={
+                    "installed": True,
+                    "authenticated": True,
+                    "binary_path": "/root/.local/bin/agy",
+                    "quota_lines": ["Gemini Models 67%"],
+                    "models": [{"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"}],
+                    "mcp_servers": [],
+                    "error": "",
+                }
+            ),
+        ):
+            agy_resp = client.get("/api/llm/agy/status")
+            assert agy_resp.status_code == 200
+            assert agy_resp.json()["authenticated"] is True
+
+        mem_resp = client.post("/api/memory", json={"instructions": "Speak briefly."})
+        assert mem_resp.status_code == 200
+        assert client.get("/api/memory").json()["instructions"] == "Speak briefly."
+
+        missing_apr = client.post("/api/approvals/apr-missing", json={"approved": True})
+        assert missing_apr.status_code == 404

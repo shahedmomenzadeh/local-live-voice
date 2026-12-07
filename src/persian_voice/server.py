@@ -18,9 +18,13 @@ from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCRequest,
     SmallWebRTCRequestHandler,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from persian_voice.services.agy_llm_service import check_agy_status, check_openai_endpoint
+from persian_voice.services.approval_manager import get_approval_manager
+from persian_voice.services.mcp_client import sync_mcp_server_to_agy, test_mcp_server
 from persian_voice.services.tts_engines import get_tts_registry
+from persian_voice.settings_store import SettingsStore, get_settings_store
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -30,8 +34,67 @@ class TTSSelectRequest(BaseModel):
     voice: str
 
 
-def create_app() -> FastAPI:
-    """Build the FastAPI app for the Live Orb UI, TTS picker API, and SmallWebRTC signaling."""
+class LLMCheckRequest(BaseModel):
+    profile: str = "custom"
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+
+
+class MCPTestRequest(BaseModel):
+    server_id: str | None = None
+    name: str = "mcp"
+    transport: str = "http"
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class MemoryUpdateRequest(BaseModel):
+    instructions: str | None = None
+    notes: str | None = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    approved: bool
+
+
+def _resolve_server_secrets(payload: MCPTestRequest, store: SettingsStore) -> dict:
+    raw = store.get_raw()
+    existing = next(
+        (srv for srv in raw.get("mcp_servers", []) if srv.get("id") == payload.server_id),
+        {},
+    )
+    headers = dict(payload.headers)
+    prev_headers = existing.get("headers") or {}
+    for k, v in list(headers.items()):
+        if "••••" in str(v) and k in prev_headers:
+            headers[k] = prev_headers[k]
+
+    env = dict(payload.env)
+    prev_env = existing.get("env") or {}
+    for k, v in list(env.items()):
+        if "••••" in str(v) and k in prev_env:
+            env[k] = prev_env[k]
+
+    return {
+        "id": payload.server_id or "",
+        "name": payload.name,
+        "transport": payload.transport,
+        "url": payload.url,
+        "headers": headers,
+        "command": payload.command,
+        "args": payload.args,
+        "env": env,
+    }
+
+
+def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
+    """Build the FastAPI app for the Live Orb UI, TTS picker API, Harness API, and SmallWebRTC."""
+    store = settings_store or get_settings_store()
+    approvals = get_approval_manager()
     handler = SmallWebRTCRequestHandler(
         ice_servers=[IceServer(urls="stun:stun.l.google.com:19302")]
     )
@@ -88,6 +151,66 @@ def create_app() -> FastAPI:
             logger.exception(f"Sample generation failed for {model}/{voice}: {exc}")
             raise HTTPException(status_code=500, detail=f"Sample synthesis error: {exc}") from exc
         return FileResponse(wav_path, media_type="audio/wav")
+
+    @app.get("/api/settings")
+    async def get_settings():
+        return {
+            "settings": store.to_public_dict(),
+            "memory": store.read_memory(),
+        }
+
+    @app.post("/api/settings")
+    async def update_settings(payload: dict):
+        updated = store.update(payload or {})
+        return {"settings": updated}
+
+    @app.post("/api/llm/check")
+    async def check_llm(payload: LLMCheckRequest):
+        raw = store.get_raw()
+        profile_name = payload.profile if payload.profile in ("local", "custom") else "custom"
+        saved_prof = (raw.get("llm") or {}).get(profile_name) or {}
+
+        base_url = payload.base_url.strip() or str(saved_prof.get("base_url") or "")
+        incoming_key = payload.api_key.strip()
+        if not incoming_key or "••••" in incoming_key:
+            api_key = str(saved_prof.get("api_key") or "")
+        else:
+            api_key = incoming_key
+        model = payload.model.strip() or str(saved_prof.get("model") or "")
+        return await check_openai_endpoint(base_url, api_key, model)
+
+    @app.get("/api/llm/agy/status")
+    async def get_agy_status():
+        return await check_agy_status()
+
+    @app.post("/api/mcp/test")
+    async def api_test_mcp(payload: MCPTestRequest):
+        cfg = _resolve_server_secrets(payload, store)
+        return await test_mcp_server(cfg)
+
+    @app.post("/api/mcp/sync-agy")
+    async def api_sync_mcp_agy(payload: MCPTestRequest):
+        cfg = _resolve_server_secrets(payload, store)
+        return await sync_mcp_server_to_agy(cfg)
+
+    @app.get("/api/memory")
+    async def api_get_memory():
+        return store.read_memory()
+
+    @app.post("/api/memory")
+    async def api_update_memory(payload: MemoryUpdateRequest):
+        return store.write_memory(instructions=payload.instructions, notes=payload.notes)
+
+    @app.get("/api/approvals")
+    async def api_list_approvals():
+        return {"approvals": approvals.list_pending()}
+
+    @app.post("/api/approvals/{approval_id}")
+    async def api_resolve_approval(approval_id: str, payload: ApprovalDecisionRequest):
+        record = approvals.resolve(approval_id, payload.approved)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Approval request not found")
+        return {"approval": record}
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest):

@@ -6,6 +6,7 @@ const STATE_LABELS = {
   connecting: "Connecting…",
   listening: "Listening…",
   thinking: "Thinking…",
+  working: "Working…",
   speaking: "Speaking…",
   muted: "Muted",
 };
@@ -83,6 +84,8 @@ class OrbRenderer {
     if (this.state === "speaking") {
       const live = this._readAnalyserEnergy(this.botAnalyser);
       this.targetEnergy = Math.max(live, 0.24 + 0.14 * Math.sin(t * 6.5));
+    } else if (this.state === "working") {
+      this.targetEnergy = 0.42 + 0.16 * Math.sin(t * 7.2);
     } else if (this.state === "listening") {
       const live = this._readAnalyserEnergy(this.micAnalyser);
       this.targetEnergy = Math.max(live, 0.08 + 0.04 * Math.sin(t * 2.8));
@@ -262,6 +265,22 @@ class VoiceClient {
     this.voiceGrid = document.getElementById("voiceGrid");
     this.sampleAudio = document.getElementById("sampleAudio");
 
+    this.toolStatusPill = document.getElementById("toolStatusPill");
+    this.toolStatusText = document.getElementById("toolStatusText");
+    this.approvalBanner = document.getElementById("approvalBanner");
+    this.approvalCommand = document.getElementById("approvalCommand");
+    this.approvalReason = document.getElementById("approvalReason");
+    this.approveBtn = document.getElementById("approveBtn");
+    this.denyBtn = document.getElementById("denyBtn");
+
+    this.settingsBtn = document.getElementById("settingsBtn");
+    this.llmBtnLabel = document.getElementById("llmBtnLabel");
+    this.settingsModal = document.getElementById("settingsModal");
+    this.settingsBackdrop = document.getElementById("settingsBackdrop");
+    this.closeSettingsBtn = document.getElementById("closeSettingsBtn");
+    this.saveSettingsBtn = document.getElementById("saveSettingsBtn");
+    this.settingsSaveStatus = document.getElementById("settingsSaveStatus");
+
     this.logBtn = document.getElementById("logBtn");
     this.connectBtn = document.getElementById("connectBtn");
     this.muteBtn = document.getElementById("muteBtn");
@@ -299,9 +318,17 @@ class VoiceClient {
     this.loadingSampleKey = null;
     this.playingSampleKey = null;
 
+    this.settingsData = null;
+    this.activeProvider = "local";
+    this.mcpServers = [];
+    this.pendingApproval = null;
+    this.clearLocalKey = false;
+    this.clearCustomKey = false;
+
     this._bindEvents();
     this._setUiState("idle");
     this._loadTtsCatalog();
+    this._loadSettings();
   }
 
   _bindEvents() {
@@ -335,9 +362,12 @@ class VoiceClient {
       this.logEntries.innerHTML = "";
     });
 
+    this._bindSettingsEvents();
+
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (!this.voiceModal.hidden) this.toggleVoiceModal(false);
+        if (!this.settingsModal.hidden) this.toggleSettingsModal(false);
         if (this.logDrawer.classList.contains("is-open")) this.toggleLogDrawer(false);
       }
     });
@@ -874,8 +904,558 @@ class VoiceClient {
         this.addLog("error", data.error || JSON.stringify(data));
         break;
 
+      case "server-message":
+        this._handleCustomServerMessage(data);
+        break;
+
       default:
         break;
+    }
+  }
+
+  _handleCustomServerMessage(data) {
+    if (!data || typeof data !== "object") return;
+    if (data.kind === "tool_activity") {
+      if (data.phase === "start") {
+        this._setUiState("working");
+        this.toolStatusText.textContent = data.summary || `Running ${data.tool}…`;
+        this.toolStatusPill.hidden = false;
+      } else {
+        this.toolStatusPill.hidden = true;
+        if (this.connected) {
+          this._setUiState("thinking");
+        }
+        this._addToolLogCard(data);
+      }
+    } else if (data.kind === "approval_request" && data.approval) {
+      this.pendingApproval = data.approval;
+      this.approvalCommand.textContent = data.approval.command || data.approval.tool;
+      this.approvalReason.textContent = data.approval.reason || "";
+      this.approvalBanner.hidden = false;
+      this.addLog("system", `Approval requested for: ${data.approval.command}`);
+    } else if (data.kind === "agy_usage") {
+      const dur = data.duration_seconds != null ? `${Number(data.duration_seconds).toFixed(1)}s` : "";
+      const tok = data.usage && data.usage.total_tokens ? `${data.usage.total_tokens} tok` : "";
+      const info = [dur, tok].filter(Boolean).join(" · ");
+      if (info) {
+        this.addLog("system", `AGY turn completed (${info})`);
+      }
+    }
+  }
+
+  _addToolLogCard(data) {
+    const item = document.createElement("div");
+    item.className = `log-item${data.phase === "error" ? " log-item--error" : ""}`;
+
+    const details = document.createElement("details");
+    details.className = "tool-log-card";
+
+    const summary = document.createElement("summary");
+    const dur = data.duration_ms != null ? ` · ${data.duration_ms}ms` : "";
+    summary.textContent = `${data.phase === "error" ? "⚠" : "⚙"} ${data.tool || "tool"} — ${data.summary || ""}${dur}`;
+
+    const pre = document.createElement("pre");
+    pre.className = "tool-log-preview";
+    pre.setAttribute("dir", "auto");
+    pre.textContent = data.output_preview || "(no output)";
+
+    details.append(summary, pre);
+    item.appendChild(details);
+    this.logEntries.appendChild(item);
+    this.logEntries.scrollTop = this.logEntries.scrollHeight;
+    if (!this.logDrawer.classList.contains("is-open")) {
+      this.logBadge.hidden = false;
+    }
+  }
+
+  _bindSettingsEvents() {
+    this.settingsBtn.addEventListener("click", () => this.toggleSettingsModal());
+    this.closeSettingsBtn.addEventListener("click", () => this.toggleSettingsModal(false));
+    this.settingsBackdrop.addEventListener("click", () => this.toggleSettingsModal(false));
+
+    for (const tabBtn of document.querySelectorAll(".settings-tab")) {
+      tabBtn.addEventListener("click", () => {
+        const target = tabBtn.dataset.settingsTab;
+        for (const b of document.querySelectorAll(".settings-tab")) {
+          const active = b.dataset.settingsTab === target;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-selected", String(active));
+        }
+        for (const panel of document.querySelectorAll(".settings-panel")) {
+          panel.hidden = panel.dataset.settingsPanel !== target;
+        }
+      });
+    }
+
+    for (const pBtn of document.querySelectorAll(".provider-pill")) {
+      pBtn.addEventListener("click", () => {
+        this.activeProvider = pBtn.dataset.provider;
+        this._syncProviderPanels();
+      });
+    }
+
+    document.getElementById("clearLocalKeyBtn").addEventListener("click", () => {
+      this.clearLocalKey = true;
+      document.getElementById("localApiKey").value = "";
+      document.getElementById("localKeyHint").textContent = "(will clear on save)";
+    });
+    document.getElementById("clearCustomKeyBtn").addEventListener("click", () => {
+      this.clearCustomKey = true;
+      document.getElementById("customApiKey").value = "";
+      document.getElementById("customKeyHint").textContent = "(will clear on save)";
+    });
+
+    document.getElementById("checkLocalBtn").addEventListener("click", () => this._checkOpenAiProfile("local"));
+    document.getElementById("checkCustomBtn").addEventListener("click", () => this._checkOpenAiProfile("custom"));
+    document.getElementById("checkAgyBtn").addEventListener("click", () => this._checkAgyAuth());
+
+    const transportSel = document.getElementById("mcpNewTransport");
+    const syncTransportFields = () => {
+      const isStdio = transportSel.value === "stdio";
+      document.getElementById("mcpUrlRow").hidden = isStdio;
+      document.getElementById("mcpHeadersRow").hidden = isStdio;
+      document.getElementById("mcpCmdRow").hidden = !isStdio;
+      document.getElementById("mcpArgsRow").hidden = !isStdio;
+      document.getElementById("mcpEnvRow").hidden = !isStdio;
+    };
+    transportSel.addEventListener("change", syncTransportFields);
+    syncTransportFields();
+
+    document.getElementById("presetNeuralSearchBtn").addEventListener("click", () => {
+      transportSel.value = "http";
+      syncTransportFields();
+      document.getElementById("mcpNewName").value = "search";
+      document.getElementById("mcpNewUrl").value = "http://127.0.0.1:8000/mcp";
+      document.getElementById("mcpNewHeaders").value = "";
+    });
+    document.getElementById("presetDuckDuckGoBtn").addEventListener("click", () => {
+      transportSel.value = "stdio";
+      syncTransportFields();
+      document.getElementById("mcpNewName").value = "ddg-search";
+      document.getElementById("mcpNewCommand").value = "uvx";
+      document.getElementById("mcpNewArgs").value = "duckduckgo-mcp-server";
+      document.getElementById("mcpNewEnv").value = "";
+    });
+
+    document.getElementById("mcpAddBtn").addEventListener("click", () => this._addMcpFromDraft());
+    document.getElementById("mcpTestDraftBtn").addEventListener("click", () => this._testDraftMcp());
+    this.saveSettingsBtn.addEventListener("click", () => this._saveSettings());
+
+    this.approveBtn.addEventListener("click", () => this._resolvePendingApproval(true));
+    this.denyBtn.addEventListener("click", () => this._resolvePendingApproval(false));
+  }
+
+  async _resolvePendingApproval(approved) {
+    if (!this.pendingApproval) return;
+    const id = this.pendingApproval.id;
+    this.approvalBanner.hidden = true;
+    this.pendingApproval = null;
+    try {
+      await fetch(`/api/approvals/${encodeURIComponent(id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved }),
+      });
+      this.addLog("system", `Command ${approved ? "approved" : "denied"}`);
+    } catch (err) {
+      this.addLog("error", `Approval request failed: ${err.message || err}`);
+    }
+  }
+
+  toggleSettingsModal(forceOpen) {
+    const willOpen = typeof forceOpen === "boolean" ? forceOpen : this.settingsModal.hidden;
+    this.settingsModal.hidden = !willOpen;
+    this.settingsBackdrop.hidden = !willOpen;
+    this.settingsBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      this._loadSettings();
+    }
+  }
+
+  _updateLlmBtnLabel() {
+    const names = { local: "Local", custom: "Custom", agy: "AGY" };
+    this.llmBtnLabel.textContent = names[this.activeProvider] || "LLM";
+  }
+
+  _syncProviderPanels() {
+    for (const pBtn of document.querySelectorAll(".provider-pill")) {
+      pBtn.classList.toggle("is-active", pBtn.dataset.provider === this.activeProvider);
+    }
+    document.getElementById("llmPanelLocal").hidden = this.activeProvider !== "local";
+    document.getElementById("llmPanelCustom").hidden = this.activeProvider !== "custom";
+    document.getElementById("llmPanelAgy").hidden = this.activeProvider !== "agy";
+  }
+
+  async _loadSettings() {
+    try {
+      const resp = await fetch("/api/settings");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const s = data.settings || {};
+      const mem = data.memory || {};
+      this.settingsData = s;
+
+      const llm = s.llm || {};
+      this.activeProvider = llm.provider || "local";
+      this._updateLlmBtnLabel();
+      this._syncProviderPanels();
+
+      const local = llm.local || {};
+      document.getElementById("localBaseUrl").value = local.base_url || "";
+      document.getElementById("localModel").value = local.model || "";
+      document.getElementById("localApiKey").value = "";
+      document.getElementById("localKeyHint").textContent = local.api_key_set
+        ? `Saved (${local.api_key_masked})`
+        : "Not set";
+      document.getElementById("localTemp").value = local.temperature ?? 1.0;
+      document.getElementById("localMaxTokens").value = local.max_tokens ?? 1024;
+      this.clearLocalKey = false;
+
+      const custom = llm.custom || {};
+      document.getElementById("customBaseUrl").value = custom.base_url || "";
+      document.getElementById("customModel").value = custom.model || "";
+      document.getElementById("customApiKey").value = "";
+      document.getElementById("customKeyHint").textContent = custom.api_key_set
+        ? `Saved (${custom.api_key_masked})`
+        : "Not set";
+      document.getElementById("customTemp").value = custom.temperature ?? 0.7;
+      document.getElementById("customMaxTokens").value = custom.max_tokens ?? 1024;
+      this.clearCustomKey = false;
+
+      const agy = llm.agy || {};
+      const agySel = document.getElementById("agyModelSelect");
+      if (agy.model && ![...agySel.options].some((o) => o.value === agy.model)) {
+        const opt = document.createElement("option");
+        opt.value = agy.model;
+        opt.textContent = agy.model;
+        agySel.appendChild(opt);
+      }
+      agySel.value = agy.model || "";
+      document.getElementById("agyModeSelect").value = agy.mode || "accept-edits";
+      document.getElementById("agyEffortSelect").value = agy.effort || "";
+      document.getElementById("agyTimeoutSecs").value = agy.timeout_secs ?? 180;
+      document.getElementById("agyWorkspaceDir").value = agy.workspace_dir || "";
+      document.getElementById("agyContinueSession").checked = agy.continue_session !== false;
+      document.getElementById("agySkipPermissions").checked = Boolean(agy.dangerously_skip_permissions);
+
+      this.mcpServers = Array.isArray(s.mcp_servers) ? s.mcp_servers : [];
+      this._renderMcpList();
+
+      const harness = s.harness || {};
+      document.getElementById("harnessWorkspaceDir").value = harness.workspace_dir || "";
+      document.getElementById("harnessEnabled").checked = harness.enabled !== false;
+      document.getElementById("harnessAllowShell").checked = harness.allow_shell !== false;
+      document.getElementById("harnessRequireApproval").checked = harness.require_approval_for_risky !== false;
+      document.getElementById("harnessMemoryEnabled").checked = harness.memory_enabled !== false;
+      document.getElementById("harnessSpokenUpdates").checked = harness.spoken_tool_updates !== false;
+
+      document.getElementById("memoryInstructions").value = mem.instructions || "";
+      document.getElementById("memoryNotes").value = mem.notes || "";
+    } catch (err) {
+      console.warn("Failed to load settings:", err);
+    }
+  }
+
+  _setPill(el, kind, text) {
+    el.className = `status-pill status-pill--${kind}`;
+    el.textContent = text;
+  }
+
+  async _checkOpenAiProfile(profile) {
+    const isCustom = profile === "custom";
+    const statusEl = document.getElementById(isCustom ? "customCheckStatus" : "localCheckStatus");
+    const baseUrl = document.getElementById(isCustom ? "customBaseUrl" : "localBaseUrl").value.trim();
+    const apiKey = document.getElementById(isCustom ? "customApiKey" : "localApiKey").value.trim();
+    const model = document.getElementById(isCustom ? "customModel" : "localModel").value.trim();
+
+    this._setPill(statusEl, "neutral", "Checking…");
+    try {
+      const resp = await fetch("/api/llm/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile, base_url: baseUrl, api_key: apiKey, model }),
+      });
+      const res = await resp.json();
+      if (res.ok) {
+        const models = res.models || [];
+        if (isCustom && models.length) {
+          const dl = document.getElementById("customModelsDatalist");
+          dl.innerHTML = "";
+          for (const m of models) {
+            const opt = document.createElement("option");
+            opt.value = m;
+            dl.appendChild(opt);
+          }
+          if (!model) {
+            document.getElementById("customModel").value = models[0];
+          }
+        }
+        const suffix = res.model_found ? " · model found" : models.length ? ` · ${models.length} models` : "";
+        this._setPill(statusEl, "ok", `Connected (${res.latency_ms}ms${suffix})`);
+      } else {
+        this._setPill(statusEl, "err", res.error || `HTTP ${res.status_code}`);
+      }
+    } catch (err) {
+      this._setPill(statusEl, "err", err.message || "Check failed");
+    }
+  }
+
+  async _checkAgyAuth() {
+    const badge = document.getElementById("agyAuthBadge");
+    const quotaBox = document.getElementById("agyQuotaBox");
+    this._setPill(badge, "neutral", "Checking agy…");
+    try {
+      const resp = await fetch("/api/llm/agy/status");
+      const res = await resp.json();
+      if (res.installed && res.authenticated) {
+        this._setPill(badge, "ok", `Authenticated (${(res.models || []).length} models)`);
+        quotaBox.hidden = !(res.quota_lines && res.quota_lines.length);
+        quotaBox.textContent = (res.quota_lines || []).join("\n");
+
+        const sel = document.getElementById("agyModelSelect");
+        const prev = sel.value;
+        sel.innerHTML = '<option value="">Default (CLI default)</option>';
+        for (const m of res.models || []) {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = m.label ? `${m.label} (${m.id})` : m.id;
+          sel.appendChild(opt);
+        }
+        if (prev) sel.value = prev;
+      } else {
+        this._setPill(badge, "err", res.error || "Not authenticated");
+        quotaBox.hidden = true;
+      }
+    } catch (err) {
+      this._setPill(badge, "err", err.message || "AGY check failed");
+    }
+  }
+
+  _readDraftMcp() {
+    const transport = document.getElementById("mcpNewTransport").value;
+    const name = document.getElementById("mcpNewName").value.trim() || "search";
+    const parseJsonObj = (raw) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return {};
+      return JSON.parse(trimmed);
+    };
+    return {
+      id: `mcp-${Date.now().toString(36)}`,
+      name,
+      enabled: true,
+      transport,
+      url: document.getElementById("mcpNewUrl").value.trim(),
+      headers: transport === "http" ? parseJsonObj(document.getElementById("mcpNewHeaders").value) : {},
+      command: document.getElementById("mcpNewCommand").value.trim(),
+      args: document.getElementById("mcpNewArgs").value.trim().split(/\s+/).filter(Boolean),
+      env: transport === "stdio" ? parseJsonObj(document.getElementById("mcpNewEnv").value) : {},
+    };
+  }
+
+  async _testDraftMcp() {
+    const status = document.getElementById("mcpDraftStatus");
+    this._setPill(status, "neutral", "Testing…");
+    try {
+      const srv = this._readDraftMcp();
+      const resp = await fetch("/api/mcp/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(srv),
+      });
+      const res = await resp.json();
+      if (res.ok) {
+        this._setPill(status, "ok", `${(res.tools || []).length} tools (${res.latency_ms}ms)`);
+      } else {
+        this._setPill(status, "err", res.error || "Failed");
+      }
+    } catch (err) {
+      this._setPill(status, "err", err.message || "Invalid config");
+    }
+  }
+
+  _addMcpFromDraft() {
+    const status = document.getElementById("mcpDraftStatus");
+    try {
+      const srv = this._readDraftMcp();
+      if (srv.transport === "http" && !srv.url) throw new Error("Enter a server URL");
+      if (srv.transport === "stdio" && !srv.command) throw new Error("Enter a command");
+      this.mcpServers.push(srv);
+      this._renderMcpList();
+      this._setPill(status, "ok", `Added ${srv.name} (click Save & Apply)`);
+    } catch (err) {
+      this._setPill(status, "err", err.message || "Invalid JSON/fields");
+    }
+  }
+
+  _renderMcpList() {
+    const listEl = document.getElementById("mcpList");
+    listEl.innerHTML = "";
+    if (!this.mcpServers.length) {
+      const empty = document.createElement("div");
+      empty.className = "muted-label";
+      empty.textContent = "No MCP servers added yet. Add a search MCP server below or pick a preset.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    this.mcpServers.forEach((srv, idx) => {
+      const card = document.createElement("div");
+      card.className = "mcp-card";
+
+      const top = document.createElement("div");
+      top.className = "mcp-card-top";
+
+      const title = document.createElement("label");
+      title.className = "mcp-card-title";
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = srv.enabled !== false;
+      chk.addEventListener("change", () => {
+        srv.enabled = chk.checked;
+      });
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = `${srv.name} (${srv.transport.toUpperCase()})`;
+      title.append(chk, nameSpan);
+
+      const statusPill = document.createElement("span");
+      statusPill.className = "status-pill status-pill--neutral";
+      statusPill.textContent = srv.enabled !== false ? "Enabled" : "Disabled";
+
+      const actions = document.createElement("div");
+      actions.className = "mcp-card-actions";
+
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "drawer-btn";
+      testBtn.textContent = "Test";
+      testBtn.addEventListener("click", async () => {
+        this._setPill(statusPill, "neutral", "Testing…");
+        try {
+          const r = await fetch("/api/mcp/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...srv, server_id: srv.id }),
+          });
+          const data = await r.json();
+          if (data.ok) {
+            this._setPill(statusPill, "ok", `${(data.tools || []).length} tools`);
+          } else {
+            this._setPill(statusPill, "err", data.error || "Error");
+          }
+        } catch (err) {
+          this._setPill(statusPill, "err", err.message);
+        }
+      });
+
+      const syncBtn = document.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "drawer-btn";
+      syncBtn.textContent = "Sync AGY";
+      syncBtn.addEventListener("click", async () => {
+        this._setPill(statusPill, "neutral", "Syncing…");
+        try {
+          const r = await fetch("/api/mcp/sync-agy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...srv, server_id: srv.id }),
+          });
+          const data = await r.json();
+          this._setPill(statusPill, data.ok ? "ok" : "err", data.ok ? "Synced to AGY" : data.error);
+        } catch (err) {
+          this._setPill(statusPill, "err", err.message);
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "drawer-btn drawer-btn--deny";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", () => {
+        this.mcpServers.splice(idx, 1);
+        this._renderMcpList();
+      });
+
+      actions.append(testBtn, syncBtn, delBtn);
+      top.append(title, statusPill);
+
+      const meta = document.createElement("div");
+      meta.className = "mcp-card-meta";
+      meta.textContent =
+        srv.transport === "stdio"
+          ? `${srv.command} ${(srv.args || []).join(" ")}`
+          : srv.url;
+
+      card.append(top, meta, actions);
+      listEl.appendChild(card);
+    });
+  }
+
+  async _saveSettings() {
+    this._setPill(this.settingsSaveStatus, "neutral", "Saving…");
+    const payload = {
+      llm: {
+        provider: this.activeProvider,
+        local: {
+          base_url: document.getElementById("localBaseUrl").value.trim(),
+          model: document.getElementById("localModel").value.trim(),
+          api_key: document.getElementById("localApiKey").value.trim(),
+          clear_api_key: this.clearLocalKey,
+          temperature: Number(document.getElementById("localTemp").value || 1.0),
+          max_tokens: Number(document.getElementById("localMaxTokens").value || 1024),
+        },
+        custom: {
+          base_url: document.getElementById("customBaseUrl").value.trim(),
+          model: document.getElementById("customModel").value.trim(),
+          api_key: document.getElementById("customApiKey").value.trim(),
+          clear_api_key: this.clearCustomKey,
+          temperature: Number(document.getElementById("customTemp").value || 0.7),
+          max_tokens: Number(document.getElementById("customMaxTokens").value || 1024),
+        },
+        agy: {
+          model: document.getElementById("agyModelSelect").value,
+          mode: document.getElementById("agyModeSelect").value,
+          effort: document.getElementById("agyEffortSelect").value,
+          timeout_secs: Number(document.getElementById("agyTimeoutSecs").value || 180),
+          workspace_dir: document.getElementById("agyWorkspaceDir").value.trim(),
+          continue_session: document.getElementById("agyContinueSession").checked,
+          dangerously_skip_permissions: document.getElementById("agySkipPermissions").checked,
+        },
+      },
+      mcp_servers: this.mcpServers,
+      harness: {
+        workspace_dir: document.getElementById("harnessWorkspaceDir").value.trim(),
+        enabled: document.getElementById("harnessEnabled").checked,
+        allow_shell: document.getElementById("harnessAllowShell").checked,
+        require_approval_for_risky: document.getElementById("harnessRequireApproval").checked,
+        memory_enabled: document.getElementById("harnessMemoryEnabled").checked,
+        spoken_tool_updates: document.getElementById("harnessSpokenUpdates").checked,
+      },
+    };
+
+    try {
+      const [sResp, mResp] = await Promise.all([
+        fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+        fetch("/api/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            instructions: document.getElementById("memoryInstructions").value,
+            notes: document.getElementById("memoryNotes").value,
+          }),
+        }),
+      ]);
+      if (!sResp.ok || !mResp.ok) {
+        throw new Error("Save failed");
+      }
+      await this._loadSettings();
+      this._setPill(this.settingsSaveStatus, "ok", "Saved! Reconnect if currently live");
+      this.addLog("system", `Saved settings (provider=${this.activeProvider}, mcp=${this.mcpServers.length})`);
+    } catch (err) {
+      this._setPill(this.settingsSaveStatus, "err", err.message || "Error saving");
     }
   }
 
@@ -986,6 +1566,9 @@ class VoiceClient {
     }
 
     this.orb.setAnalysers(null, null);
+    this.toolStatusPill.hidden = true;
+    this.approvalBanner.hidden = true;
+    this.pendingApproval = null;
     this.pcId = null;
     this.pendingCandidates = [];
     this.muted = false;

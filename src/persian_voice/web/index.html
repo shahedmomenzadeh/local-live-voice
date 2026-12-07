@@ -11,8 +11,24 @@
     <section class="orb-section" aria-label="Live Voice Orb">
       <div class="orb-ambient" aria-hidden="true"></div>
       <canvas id="orbCanvas" width="640" height="640" aria-label="Voice activity visualizer"></canvas>
+      <div id="toolStatusPill" class="tool-status-pill" hidden aria-live="polite">
+        <span class="tool-pulse-dot" aria-hidden="true"></span>
+        <span id="toolStatusText">Working…</span>
+      </div>
       <p id="statusLabel" class="status-label" aria-live="polite">Ready</p>
     </section>
+
+    <div id="approvalBanner" class="approval-banner" hidden role="alertdialog" aria-labelledby="approvalTitle">
+      <div class="approval-copy">
+        <strong id="approvalTitle">Approval Required</strong>
+        <code id="approvalCommand" class="approval-cmd"></code>
+        <span id="approvalReason" class="approval-reason"></span>
+      </div>
+      <div class="approval-actions">
+        <button id="approveBtn" type="button" class="drawer-btn drawer-btn--approve">Approve</button>
+        <button id="denyBtn" type="button" class="drawer-btn drawer-btn--deny">Deny</button>
+      </div>
+    </div>
 
     <section class="controls-dock" aria-label="Voice and Text Controls">
       <form id="textForm" class="text-pill" autocomplete="off">
@@ -45,6 +61,16 @@
             </svg>
           </span>
           <span id="voiceBtnLabel" class="btn-label">Ava</span>
+        </button>
+
+        <button id="settingsBtn" type="button" class="action-btn action-btn--ghost" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal">
+          <span class="btn-icon">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+            </svg>
+          </span>
+          <span id="llmBtnLabel" class="btn-label">Local</span>
         </button>
 
         <button id="logBtn" type="button" class="action-btn action-btn--ghost" aria-expanded="false" aria-controls="logDrawer">
@@ -118,6 +144,234 @@
     <div id="modelTabs" class="model-tabs" role="tablist" aria-label="TTS Models"></div>
 
     <div id="voiceGrid" class="voice-grid" role="list"></div>
+  </section>
+
+  <!-- LLM Backend, MCP Search & Agent Harness Settings Modal -->
+  <div id="settingsBackdrop" class="modal-backdrop" hidden></div>
+  <section id="settingsModal" class="voice-modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" hidden>
+    <header class="voice-modal-header">
+      <div>
+        <h2 id="settingsModalTitle">LLM, MCP &amp; Agent Harness</h2>
+        <p class="voice-modal-subtitle">Changes persist across server restarts and apply on next Connect</p>
+      </div>
+      <button id="closeSettingsBtn" type="button" class="drawer-btn" aria-label="Close settings">✕</button>
+    </header>
+
+    <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
+      <button type="button" class="settings-tab is-active" data-settings-tab="llm" role="tab" aria-selected="true">LLM Backend</button>
+      <button type="button" class="settings-tab" data-settings-tab="mcp" role="tab" aria-selected="false">MCP Servers</button>
+      <button type="button" class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">Harness &amp; Memory</button>
+    </div>
+
+    <div class="settings-body">
+      <!-- Tab 1: LLM Backend -->
+      <div class="settings-panel" data-settings-panel="llm">
+        <div class="provider-switch" role="radiogroup" aria-label="LLM Provider">
+          <button type="button" class="provider-pill is-active" data-provider="local">Local Server</button>
+          <button type="button" class="provider-pill" data-provider="custom">Custom API</button>
+          <button type="button" class="provider-pill" data-provider="agy">Antigravity (AGY)</button>
+        </div>
+
+        <div id="llmPanelLocal" class="subpanel">
+          <div class="field-grid">
+            <label class="field-label">
+              <span>Base URL</span>
+              <input id="localBaseUrl" type="url" class="field-input" placeholder="http://192.168.1.40:8888/v1" />
+            </label>
+            <label class="field-label">
+              <span>Model</span>
+              <input id="localModel" type="text" class="field-input" placeholder="unsloth/gemma-4-E2B-it-GGUF:UD-IQ3_XXS" />
+            </label>
+            <label class="field-label field-label--full">
+              <span>API Key <em id="localKeyHint" class="key-badge"></em></span>
+              <div class="input-row">
+                <input id="localApiKey" type="password" class="field-input" placeholder="Enter new key or leave blank to keep saved" autocomplete="off" />
+                <button id="clearLocalKeyBtn" type="button" class="drawer-btn">Clear</button>
+              </div>
+            </label>
+            <label class="field-label">
+              <span>Temperature</span>
+              <input id="localTemp" type="number" step="0.05" min="0" max="2" class="field-input" />
+            </label>
+            <label class="field-label">
+              <span>Max Tokens</span>
+              <input id="localMaxTokens" type="number" step="32" min="32" max="32768" class="field-input" />
+            </label>
+          </div>
+          <div class="check-row">
+            <button id="checkLocalBtn" type="button" class="drawer-btn drawer-btn--accent">Check Local Endpoint</button>
+            <span id="localCheckStatus" class="status-pill status-pill--neutral">Not checked</span>
+          </div>
+        </div>
+
+        <div id="llmPanelCustom" class="subpanel" hidden>
+          <div class="field-grid">
+            <label class="field-label field-label--full">
+              <span>Custom Base URL (OpenAI-compatible)</span>
+              <input id="customBaseUrl" type="url" class="field-input" placeholder="https://api.openai.com/v1 or https://openrouter.ai/api/v1" />
+            </label>
+            <label class="field-label field-label--full">
+              <span>API Key <em id="customKeyHint" class="key-badge"></em></span>
+              <div class="input-row">
+                <input id="customApiKey" type="password" class="field-input" placeholder="sk-... (saved encrypted/masked across restarts)" autocomplete="off" />
+                <button id="clearCustomKeyBtn" type="button" class="drawer-btn">Clear</button>
+              </div>
+            </label>
+            <label class="field-label field-label--full">
+              <span>Model ID</span>
+              <input id="customModel" type="text" list="customModelsDatalist" class="field-input" placeholder="e.g. gpt-4o-mini, deepseek-chat, claude-sonnet-4" />
+              <datalist id="customModelsDatalist"></datalist>
+            </label>
+            <label class="field-label">
+              <span>Temperature</span>
+              <input id="customTemp" type="number" step="0.05" min="0" max="2" class="field-input" />
+            </label>
+            <label class="field-label">
+              <span>Max Tokens</span>
+              <input id="customMaxTokens" type="number" step="32" min="32" max="32768" class="field-input" />
+            </label>
+          </div>
+          <div class="check-row">
+            <button id="checkCustomBtn" type="button" class="drawer-btn drawer-btn--accent">Check Connection &amp; Fetch Models</button>
+            <span id="customCheckStatus" class="status-pill status-pill--neutral">Not checked</span>
+          </div>
+        </div>
+
+        <div id="llmPanelAgy" class="subpanel" hidden>
+          <div class="check-row">
+            <button id="checkAgyBtn" type="button" class="drawer-btn drawer-btn--accent">Check AGY Auth &amp; Models</button>
+            <span id="agyAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
+          </div>
+          <pre id="agyQuotaBox" class="quota-box" hidden></pre>
+          <div class="field-grid">
+            <label class="field-label">
+              <span>AGY Model</span>
+              <select id="agyModelSelect" class="field-input">
+                <option value="">Default (CLI default)</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Execution Mode</span>
+              <select id="agyModeSelect" class="field-input">
+                <option value="accept-edits">accept-edits</option>
+                <option value="auto">auto</option>
+                <option value="plan">plan</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Effort</span>
+              <select id="agyEffortSelect" class="field-input">
+                <option value="">Default</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Turn Timeout (sec)</span>
+              <input id="agyTimeoutSecs" type="number" min="15" max="900" class="field-input" />
+            </label>
+            <label class="field-label field-label--full">
+              <span>Workspace Directory</span>
+              <input id="agyWorkspaceDir" type="text" class="field-input" />
+            </label>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-item"><input id="agyContinueSession" type="checkbox" /> Continue AGY conversation across voice turns</label>
+            <label class="toggle-item"><input id="agySkipPermissions" type="checkbox" /> Pass <code>--dangerously-skip-permissions</code></label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: MCP Servers -->
+      <div class="settings-panel" data-settings-panel="mcp" hidden>
+        <div class="mcp-preset-row">
+          <span class="muted-label">Quick Presets:</span>
+          <button type="button" id="presetNeuralSearchBtn" class="drawer-btn">Neural-Agent Search HTTP</button>
+          <button type="button" id="presetDuckDuckGoBtn" class="drawer-btn">DuckDuckGo Stdio</button>
+        </div>
+
+        <div id="mcpList" class="mcp-list"></div>
+
+        <div class="subpanel mcp-add-box">
+          <h3>Add MCP Server</h3>
+          <div class="field-grid">
+            <label class="field-label">
+              <span>Name</span>
+              <input id="mcpNewName" type="text" class="field-input" placeholder="search" />
+            </label>
+            <label class="field-label">
+              <span>Transport</span>
+              <select id="mcpNewTransport" class="field-input">
+                <option value="http">HTTP (Streamable MCP)</option>
+                <option value="stdio">Stdio (CLI command)</option>
+              </select>
+            </label>
+            <label id="mcpUrlRow" class="field-label field-label--full">
+              <span>Server URL</span>
+              <input id="mcpNewUrl" type="url" class="field-input" placeholder="http://127.0.0.1:8000/mcp" />
+            </label>
+            <label id="mcpHeadersRow" class="field-label field-label--full">
+              <span>Headers JSON (optional)</span>
+              <input id="mcpNewHeaders" type="text" class="field-input" placeholder='{"Authorization": "Bearer ..."}' />
+            </label>
+            <label id="mcpCmdRow" class="field-label" hidden>
+              <span>Command</span>
+              <input id="mcpNewCommand" type="text" class="field-input" placeholder="uvx" />
+            </label>
+            <label id="mcpArgsRow" class="field-label" hidden>
+              <span>Args</span>
+              <input id="mcpNewArgs" type="text" class="field-input" placeholder="duckduckgo-mcp-server" />
+            </label>
+            <label id="mcpEnvRow" class="field-label field-label--full" hidden>
+              <span>Env JSON (optional)</span>
+              <input id="mcpNewEnv" type="text" class="field-input" placeholder='{"BRAVE_API_KEY": "..."}' />
+            </label>
+          </div>
+          <div class="check-row">
+            <button id="mcpAddBtn" type="button" class="drawer-btn drawer-btn--accent">Add MCP Server</button>
+            <button id="mcpTestDraftBtn" type="button" class="drawer-btn">Test Draft</button>
+            <span id="mcpDraftStatus" class="status-pill status-pill--neutral">Ready</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Harness & Memory -->
+      <div class="settings-panel" data-settings-panel="harness" hidden>
+        <div class="field-grid">
+          <label class="field-label field-label--full">
+            <span>Agent Workspace Directory</span>
+            <input id="harnessWorkspaceDir" type="text" class="field-input" />
+          </label>
+        </div>
+        <div class="toggle-grid">
+          <label class="toggle-item"><input id="harnessEnabled" type="checkbox" /> Enable coding, search &amp; memory harness tools</label>
+          <label class="toggle-item"><input id="harnessAllowShell" type="checkbox" /> Allow shell commands (<code>run_command</code>)</label>
+          <label class="toggle-item"><input id="harnessRequireApproval" type="checkbox" /> Ask approval before risky commands (<code>git push</code>, <code>rm -rf</code>, etc.)</label>
+          <label class="toggle-item"><input id="harnessMemoryEnabled" type="checkbox" /> Inject persistent memory (<code>instructions.md</code> &amp; <code>notes.md</code>)</label>
+          <label class="toggle-item"><input id="harnessSpokenUpdates" type="checkbox" /> Speak brief Persian status cues during long tool calls</label>
+        </div>
+
+        <div class="field-grid memory-grid">
+          <label class="field-label field-label--full">
+            <span>Standing Instructions (<code>instructions.md</code>)</span>
+            <textarea id="memoryInstructions" rows="3" class="field-input field-textarea" dir="auto" placeholder="Always run pytest after edits; keep answers concise..."></textarea>
+          </label>
+          <label class="field-label field-label--full">
+            <span>Persistent Agent Notes (<code>notes.md</code>)</span>
+            <textarea id="memoryNotes" rows="4" class="field-input field-textarea" dir="auto" placeholder="Facts or preferences remembered across sessions..."></textarea>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <footer class="settings-footer">
+      <span id="settingsSaveStatus" class="status-pill status-pill--neutral">Saved settings loaded</span>
+      <div class="settings-footer-actions">
+        <button id="saveSettingsBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; Apply</button>
+      </div>
+    </footer>
   </section>
 
   <aside id="logDrawer" class="log-drawer" aria-label="Conversation and System Log" aria-hidden="true">
