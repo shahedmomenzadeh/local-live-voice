@@ -1,4 +1,4 @@
-"""Unified multi-model Persian TTS catalog, lazy engines, and sample cache."""
+"""Unified multi-model Persian & English TTS catalog, lazy engines, and sample cache."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ class TTSModelSpec:
     description: str
     params_label: str
     voices: tuple[VoiceInfo, ...]
+    languages: tuple[str, ...] = ("fa",)
 
 
 TTS_CATALOG: tuple[TTSModelSpec, ...] = (
@@ -75,6 +76,7 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         short_name="Tiny-Ava v2",
         description="Ultra-fast bilingual Persian + English ONNX synthesizer",
         params_label="8.2M · ONNX",
+        languages=("fa", "en"),
         voices=(
             VoiceInfo(
                 id="parisa",
@@ -159,6 +161,88 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
             ),
         ),
     ),
+    TTSModelSpec(
+        id="kokoro-82m",
+        name="Kokoro 82M",
+        short_name="Kokoro 82M",
+        description="Expressive 82M English neural TTS with US & British voices",
+        params_label="82M · EN US/UK",
+        languages=("en",),
+        voices=(
+            VoiceInfo(
+                id="af_heart",
+                name="Heart",
+                gender="Female",
+                language="EN-US",
+                description="Warm, expressive American female",
+                accent_color="#38bdf8",
+                sample_text="Hello! I am Heart, your live English voice assistant. How can I help you today?",
+            ),
+            VoiceInfo(
+                id="af_bella",
+                name="Bella",
+                gender="Female",
+                language="EN-US",
+                description="Clear, friendly American female",
+                accent_color="#60a5fa",
+                sample_text="Hi there! I'm Bella. Ask me anything and let's get started.",
+            ),
+            VoiceInfo(
+                id="af_sky",
+                name="Sky",
+                gender="Female",
+                language="EN-US",
+                description="Bright, airy American female",
+                accent_color="#22d3ee",
+                sample_text="Hello! This is Sky. I'm ready whenever you are.",
+            ),
+            VoiceInfo(
+                id="af_nova",
+                name="Nova",
+                gender="Female",
+                language="EN-US",
+                description="Smooth, confident American female",
+                accent_color="#818cf8",
+                sample_text="Hey! I'm Nova, ready to help you think, code, and explore.",
+            ),
+            VoiceInfo(
+                id="am_adam",
+                name="Adam",
+                gender="Male",
+                language="EN-US",
+                description="Deep, balanced American male",
+                accent_color="#3b82f6",
+                sample_text="Hello! I'm Adam, your voice assistant. What are we working on today?",
+            ),
+            VoiceInfo(
+                id="am_michael",
+                name="Michael",
+                gender="Male",
+                language="EN-US",
+                description="Natural, conversational American male",
+                accent_color="#0ea5e9",
+                sample_text="Hi, I'm Michael. Feel free to speak naturally and interrupt anytime.",
+            ),
+            VoiceInfo(
+                id="bf_emma",
+                name="Emma",
+                gender="Female",
+                language="EN-GB",
+                description="Crisp, warm British female",
+                accent_color="#a78bfa",
+                sample_text="Hello! I'm Emma, your British English voice assistant. How may I assist you?",
+            ),
+            VoiceInfo(
+                id="bm_george",
+                name="George",
+                gender="Male",
+                language="EN-GB",
+                description="Classic, articulate British male",
+                accent_color="#2dd4bf",
+                sample_text="Good day! I'm George. Let me know what you'd like to discuss or build.",
+            ),
+        ),
+    ),
 )
 
 _MODEL_INDEX: dict[str, TTSModelSpec] = {spec.id: spec for spec in TTS_CATALOG}
@@ -173,6 +257,24 @@ def validate_model_voice(model_id: str, voice_id: str) -> tuple[TTSModelSpec, Vo
         if voice.id == voice_id:
             return spec, voice
     raise KeyError(f"Unknown voice {voice_id!r} for TTS model {model_id!r}")
+
+
+def default_tts_for_language(language: str) -> tuple[str, str]:
+    """Return the default (model_id, voice_id) pair for 'fa' or 'en'."""
+    if (language or "").strip().lower() == "en":
+        return "kokoro-82m", "af_heart"
+    return "ava-82m", "ava"
+
+
+def voice_matches_language(model_id: str, voice_id: str, language: str) -> bool:
+    """Return True if the (model_id, voice_id) supports the target language ('fa' or 'en')."""
+    try:
+        _, voice = validate_model_voice(model_id, voice_id)
+    except KeyError:
+        return False
+    tag = (voice.language or "").upper()
+    target = "EN" if (language or "").strip().lower() == "en" else "FA"
+    return target in tag
 
 
 def _resolve_torch_device(device: str) -> str:
@@ -686,6 +788,91 @@ class GooyaV2Engine:
         return audio, int(self._model.sample_rate)
 
 
+class Kokoro82MEngine:
+    """hexgrad/Kokoro-82M (24 kHz US/UK English neural TTS loaded from local files)."""
+
+    def __init__(self, model_dir: Path, device: str = "auto", speed: float = 1.0):
+        self._model_dir = Path(model_dir)
+        self._device = device
+        self._speed = speed
+        self._lock = threading.Lock()
+        self._synth_lock = threading.Lock()
+        self._kmodel = None
+        self._pipelines: dict[str, object] = {}
+
+    def _ensure_loaded(self) -> None:
+        if self._kmodel is not None:
+            return
+        with self._lock:
+            if self._kmodel is not None:
+                return
+            cfg_path = self._model_dir / "config.json"
+            pth_path = self._model_dir / "kokoro-v1_0.pth"
+            if not cfg_path.exists() or not pth_path.exists():
+                raise FileNotFoundError(
+                    f"Missing Kokoro-82M files in {self._model_dir}. "
+                    "Run `uv run python scripts/download_models.py` first."
+                )
+            from kokoro import KModel
+
+            torch_device = _resolve_torch_device(self._device)
+            logger.info(f"Loading Kokoro-82M from {self._model_dir} (device={torch_device})")
+            self._kmodel = (
+                KModel(
+                    repo_id="hexgrad/Kokoro-82M",
+                    config=str(cfg_path),
+                    model=str(pth_path),
+                )
+                .to(torch_device)
+                .eval()
+            )
+
+    def _get_pipeline(self, lang_code: str):
+        self._ensure_loaded()
+        if lang_code not in self._pipelines:
+            with self._lock:
+                if lang_code not in self._pipelines:
+                    from kokoro import KPipeline
+
+                    self._pipelines[lang_code] = KPipeline(
+                        lang_code=lang_code,
+                        repo_id="hexgrad/Kokoro-82M",
+                        model=self._kmodel,
+                    )
+        return self._pipelines[lang_code]
+
+    def synthesize(self, text: str, voice_id: str) -> tuple[np.ndarray, int]:
+        voice_path = self._model_dir / "voices" / f"{voice_id}.pt"
+        if not voice_path.exists():
+            raise FileNotFoundError(
+                f"Missing Kokoro voice pack {voice_path}. "
+                "Run `uv run python scripts/download_models.py` first."
+            )
+        lang_code = "b" if voice_id.startswith("b") else "a"
+        pipe = self._get_pipeline(lang_code)
+
+        chunks: list[np.ndarray] = []
+        with self._synth_lock:
+            for result in pipe(text, voice=str(voice_path), speed=self._speed):
+                audio_tensor = getattr(result, "audio", None)
+                if audio_tensor is None:
+                    continue
+                if hasattr(audio_tensor, "detach"):
+                    arr = audio_tensor.detach().cpu().numpy().astype(np.float32).reshape(-1)
+                else:
+                    arr = np.asarray(audio_tensor, dtype=np.float32).reshape(-1)
+                if arr.size:
+                    chunks.append(arr)
+
+        if not chunks:
+            return np.empty(0, dtype=np.float32), SAMPLE_RATE
+        merged = np.concatenate(chunks)
+        peak = float(np.max(np.abs(merged)))
+        if peak > 0.99:
+            merged = merged * (0.99 / peak)
+        return merged, SAMPLE_RATE
+
+
 class TTSRegistry:
     """Manages all 4 TTS engines, active selection, live switching, and sample WAVs."""
 
@@ -714,6 +901,10 @@ class TTSRegistry:
             ),
             "gooya-v2": GooyaV2Engine(
                 model_dir=self._project_root / "models" / "tts" / "gooya-v2",
+                device=tts_device,
+            ),
+            "kokoro-82m": Kokoro82MEngine(
+                model_dir=self._project_root / "models" / "tts" / "kokoro-82m",
                 device=tts_device,
             ),
         }
@@ -800,7 +991,7 @@ class TTSRegistry:
         return wav_path
 
     def serialize_catalog(self) -> dict:
-        """Serialize the full 4-model catalog and current selection for the UI."""
+        """Serialize the full TTS catalog and current selection for the UI."""
         with self._lock:
             active_model = self._active_model_id
             active_voice = self._active_voice_id
@@ -814,6 +1005,7 @@ class TTSRegistry:
                     "short_name": spec.short_name,
                     "description": spec.description,
                     "params_label": spec.params_label,
+                    "languages": list(spec.languages),
                     "voices": [
                         {
                             "id": v.id,

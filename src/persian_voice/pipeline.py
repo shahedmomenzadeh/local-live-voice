@@ -7,6 +7,7 @@ from persian_voice.env_setup import setup_local_env
 # Must execute before importing torch, transformers, huggingface_hub, ava_tts, or pipecat.
 setup_local_env()
 
+import argparse  # noqa: E402
 import uvicorn  # noqa: E402
 from ava_tts import Ava  # noqa: E402
 from loguru import logger  # noqa: E402
@@ -48,7 +49,13 @@ from pipecat.turns.user_start import (  # noqa: E402
 from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy  # noqa: E402
 from pipecat.turns.user_turn_strategies import UserTurnStrategies  # noqa: E402
 
-from persian_voice.config import PipelineConfig  # noqa: E402
+from persian_voice.config import (  # noqa: E402
+    ENGLISH_SYSTEM_PROMPT,
+    PERSIAN_SYSTEM_PROMPT,
+    PipelineConfig,
+    default_system_prompt,
+    normalize_language,
+)
 from persian_voice.processors.persian_sanitizer import (  # noqa: E402
     ContextTrimProcessor,
     PersianSanitizerProcessor,
@@ -60,14 +67,20 @@ from persian_voice.services.harness_tools import (  # noqa: E402
     build_harness_tools,
 )
 from persian_voice.services.multi_tts_service import MultiModelTTSService  # noqa: E402
+from persian_voice.services.niagara_stt import (  # noqa: E402
+    NiagaraSTTService,
+    get_shared_niagara_bundle,
+)
 from persian_voice.services.shenava_stt import (  # noqa: E402
     ShenavaSTTService,
     get_shared_recognizer,
 )
 from persian_voice.services.tts_engines import (  # noqa: E402
     Ava82MEngine,
+    default_tts_for_language,
     get_tts_registry,
     validate_model_voice,
+    voice_matches_language,
 )
 from persian_voice.settings_store import SettingsStore, get_settings_store  # noqa: E402
 
@@ -187,38 +200,72 @@ async def prepare_session_tools(
     return await build_harness_tools(settings, store, get_approval_manager())
 
 
+def _select_registry_for_language(registry, store: SettingsStore, language: str) -> tuple[str, str]:
+    model_id, voice_id = store.get_tts_for_language(language)
+    try:
+        return registry.select(model_id, voice_id)
+    except KeyError:
+        fb_model, fb_voice = default_tts_for_language(language)
+        return registry.select(fb_model, fb_voice)
+
+
 def create_pipeline_task(
     transport: BaseTransport,
     config: PipelineConfig,
     *,
-    stt: ShenavaSTTService | None = None,
+    stt: ShenavaSTTService | NiagaraSTTService | None = None,
     tts: TTSService | None = None,
     tts_model: str | None = None,
     tts_voice: str | None = None,
+    language: str | None = None,
     settings: dict | None = None,
     tools: list[FunctionSchema] | None = None,
     settings_store: SettingsStore | None = None,
 ) -> PipelineTask:
-    """Assemble the Persian voice PipelineTask on top of a Pipecat transport."""
+    """Assemble the bilingual Persian/English voice PipelineTask on a Pipecat transport."""
     store = settings_store or get_settings_store(config.project_root)
-    effective_settings = settings if settings is not None else store.get_raw()
+    effective_settings = dict(settings if settings is not None else store.get_raw())
+    active_language = normalize_language(
+        language or effective_settings.get("language") or config.language
+    )
+    effective_settings["language"] = active_language
+
     provider = str((effective_settings.get("llm") or {}).get("provider") or "local").strip().lower()
     memory = store.read_memory()
+    base_prompt = (
+        default_system_prompt(active_language)
+        if config.system_prompt in (PERSIAN_SYSTEM_PROMPT, ENGLISH_SYSTEM_PROMPT)
+        else config.system_prompt
+    )
     full_system_prompt = build_harness_system_prompt(
-        config.system_prompt,
+        base_prompt,
         effective_settings,
         memory,
         is_agy=(provider == "agy"),
+        language=active_language,
     )
 
-    stt_service = stt or ShenavaSTTService(
-        model_dir=config.asr_model_dir,
-        sample_rate=config.asr_sample_rate,
-        num_threads=config.asr_num_threads,
-        decoding_method=config.asr_decoding_method,
-        max_active_paths=config.asr_max_active_paths,
-        recognizer=get_shared_recognizer(config),
-    )
+    if stt is not None:
+        stt_service = stt
+    elif active_language == "en":
+        en_dir = config.en_asr_model_dir or (
+            config.project_root / "models" / "asr" / "niagara-84m-batch.en"
+        )
+        stt_service = NiagaraSTTService(
+            model_dir=en_dir,
+            sample_rate=config.asr_sample_rate,
+            device=config.asr_device,
+            bundle=get_shared_niagara_bundle(config),
+        )
+    else:
+        stt_service = ShenavaSTTService(
+            model_dir=config.asr_model_dir,
+            sample_rate=config.asr_sample_rate,
+            num_threads=config.asr_num_threads,
+            decoding_method=config.asr_decoding_method,
+            max_active_paths=config.asr_max_active_paths,
+            recognizer=get_shared_recognizer(config),
+        )
 
     if tts is not None:
         tts_service = tts
@@ -229,9 +276,14 @@ def create_pipeline_task(
                 validate_model_voice(tts_model, tts_voice)
                 registry.select(tts_model, tts_voice)
             except KeyError:
-                pass
+                _select_registry_for_language(registry, store, active_language)
+        elif not voice_matches_language(
+            registry.active_model_id, registry.active_voice_id, active_language
+        ):
+            _select_registry_for_language(registry, store, active_language)
         tts_service = MultiModelTTSService(
             registry=registry,
+            language=active_language,
             sample_rate=config.tts_sample_rate,
             chunk_ms=config.tts_chunk_ms,
         )
@@ -281,7 +333,8 @@ def create_pipeline_task(
 
     context_trimmer = ContextTrimProcessor(max_turns=config.llm_max_history_turns)
     persian_sanitizer = PersianSanitizerProcessor(
-        comma_min_chars=config.sanitizer_comma_min_chars
+        comma_min_chars=config.sanitizer_comma_min_chars,
+        language=active_language,
     )
 
     pipeline = Pipeline(
@@ -332,9 +385,13 @@ async def bot(runner_args: RunnerArguments) -> None:
     config = PipelineConfig.from_env()
     store = get_settings_store(config.project_root)
     settings = store.get_raw()
+    body = runner_args.body if isinstance(runner_args.body, dict) else {}
+    req_lang = normalize_language(
+        body.get("language") or settings.get("language") or config.language
+    )
+    settings["language"] = req_lang
     tools = await prepare_session_tools(settings, store)
 
-    body = runner_args.body if isinstance(runner_args.body, dict) else {}
     transport = SmallWebRTCTransport(
         webrtc_connection=runner_args.webrtc_connection,
         params=build_transport_params(config),
@@ -344,6 +401,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         config,
         tts_model=body.get("tts_model"),
         tts_voice=body.get("tts_voice"),
+        language=req_lang,
         settings=settings,
         tools=tools,
         settings_store=store,
@@ -366,12 +424,39 @@ def main() -> None:
     """Preload local ASR/active TTS models once and serve the Live Orb WebRTC UI."""
     from persian_voice.server import create_app
 
-    config = PipelineConfig.from_env()
-    get_shared_recognizer(config)
-    get_tts_registry(config).preload()
+    parser = argparse.ArgumentParser(
+        description="Bilingual Persian/English Live Voice AI server"
+    )
+    parser.add_argument(
+        "-l",
+        "--language",
+        choices=("fa", "en"),
+        default=None,
+        help="Startup voice language ('fa' or 'en')",
+    )
+    parser.add_argument("--host", default=None, help="Bind host override")
+    parser.add_argument("--port", type=int, default=None, help="Bind port override")
+    args, _ = parser.parse_known_args()
 
-    logger.info(f"Persian Live Voice UI ready -> http://{config.host}:{config.port}/")
-    uvicorn.run(create_app(), host=config.host, port=config.port)
+    config = PipelineConfig.from_env()
+    store = get_settings_store(config.project_root)
+    if args.language is not None:
+        store.update({"language": args.language})
+
+    active_lang = store.get_language()
+    registry = get_tts_registry(config)
+    _select_registry_for_language(registry, store, active_lang)
+    registry.preload()
+
+    if active_lang == "en":
+        get_shared_niagara_bundle(config)
+    else:
+        get_shared_recognizer(config)
+
+    host = args.host or config.host
+    port = args.port or config.port
+    logger.info(f"Live Voice UI (language={active_lang}) ready -> http://{host}:{port}/")
+    uvicorn.run(create_app(), host=host, port=port)
 
 
 if __name__ == "__main__":

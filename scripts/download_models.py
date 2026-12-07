@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,6 +52,37 @@ GOOYA_PATTERNS = (
 )
 PERSIAN_G2P_TINY_REPO = "mehdi-hf/persian-g2p-tiny"
 PERSIAN_G2P_TINY_REV = "3f6994c82e52628fe948102a7009d281fc9aa99d"
+
+NIAGARA_REPO_ID = "abr-ai/niagara-84m-batch.en"
+NIAGARA_PATTERNS = (
+    "config.json",
+    "config.py",
+    "feature_extraction.py",
+    "model.py",
+    "preprocessor_config.json",
+    "sentencepiece_1024.model",
+    "tokenization.py",
+    "tokenizer_config.json",
+    "niagara-84m-batch.en-cpu.pt2",
+    "niagara-84m-batch.en-cuda.pt2",
+)
+
+KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
+KOKORO_VOICES = (
+    "af_heart",
+    "af_bella",
+    "af_sky",
+    "af_nova",
+    "am_adam",
+    "am_michael",
+    "bf_emma",
+    "bm_george",
+)
+KOKORO_PATTERNS = (
+    "config.json",
+    "kokoro-v1_0.pth",
+    *(f"voices/{v}.pt" for v in KOKORO_VOICES),
+)
 
 
 def _verify_files(base_dir: Path, files: tuple[str, ...], label: str) -> None:
@@ -153,8 +185,73 @@ def prewarm_persian_g2p_tiny() -> None:
         print(f"  [OK] {PERSIAN_G2P_TINY_REPO}@{label}")
 
 
+def setup_niagara_runtime(root: Path) -> Path:
+    """Ensure isolated ./.cache/niagara-venv has PyTorch>=2.14 (CPU) + transformers for Niagara ASR."""
+    venv_dir = root / ".cache" / "niagara-venv"
+    py_bin = venv_dir / "bin" / "python"
+    if not py_bin.exists():
+        print(f"Creating isolated Niagara venv at {venv_dir} ...")
+        subprocess.run(["uv", "venv", "--python", "3.12", str(venv_dir)], check=True)
+    print(f"Installing Niagara runtime dependencies into {venv_dir} ...")
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(py_bin),
+            "--index-url",
+            "https://download.pytorch.org/whl/cpu",
+            "torch>=2.14.0,<2.16",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(py_bin),
+            "transformers",
+            "sentencepiece",
+            "numpy",
+        ],
+        check=True,
+    )
+    return py_bin
+
+
+def download_niagara_asr(root: Path) -> Path:
+    """Download abr-ai/niagara-84m-batch.en into ./models/asr/niagara-84m-batch.en/."""
+    target_dir = root / "models" / "asr" / "niagara-84m-batch.en"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {NIAGARA_REPO_ID} -> {target_dir} ...")
+    snapshot_download(
+        repo_id=NIAGARA_REPO_ID,
+        local_dir=str(target_dir),
+        allow_patterns=list(NIAGARA_PATTERNS),
+    )
+    _verify_files(target_dir, NIAGARA_PATTERNS, "Niagara ASR")
+    return target_dir
+
+
+def download_kokoro_en_tts(root: Path) -> Path:
+    """Download hexgrad/Kokoro-82M weights and curated voices into ./models/tts/kokoro-82m/."""
+    target_dir = root / "models" / "tts" / "kokoro-82m"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {KOKORO_REPO_ID} -> {target_dir} ...")
+    snapshot_download(
+        repo_id=KOKORO_REPO_ID,
+        local_dir=str(target_dir),
+        allow_patterns=list(KOKORO_PATTERNS),
+    )
+    _verify_files(target_dir, KOKORO_PATTERNS, "Kokoro-82M")
+    return target_dir
+
+
 def prewarm_voice_samples() -> None:
-    """Pre-generate cached 24 kHz WAV previews for all 4 TTS models and voices."""
+    """Pre-generate cached 24 kHz WAV previews for all TTS models and voices."""
     from persian_voice.config import PipelineConfig
     from persian_voice.services.tts_engines import TTS_CATALOG, get_tts_registry
 
@@ -170,10 +267,13 @@ def prewarm_voice_samples() -> None:
 def main() -> None:
     root = setup_local_env(PROJECT_ROOT)
     download_asr_model(root)
+    download_niagara_asr(root)
+    setup_niagara_runtime(root)
     prewarm_ava_tts()
     download_tiny_ava(root)
     download_tiny_voca_persian(root)
     download_gooya_v2(root)
+    download_kokoro_en_tts(root)
     prewarm_persian_g2p_tiny()
     prewarm_voice_samples()
     print("All ASR and TTS models downloaded and verified inside project directories.")

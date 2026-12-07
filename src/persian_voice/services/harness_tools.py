@@ -18,6 +18,7 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import FunctionCallParams
 
+from persian_voice.config import normalize_language
 from persian_voice.services.approval_manager import ApprovalManager
 from persian_voice.services.mcp_client import call_mcp_tool, discover_mcp_tools
 from persian_voice.settings_store import SettingsStore
@@ -119,13 +120,27 @@ def build_harness_system_prompt(
     memory: dict[str, str],
     *,
     is_agy: bool = False,
+    language: str = "fa",
 ) -> str:
     """Build the spoken-voice system prompt augmented with harness capabilities & memory."""
+    lang = normalize_language(language or settings.get("language"))
     parts = [base_prompt.strip()]
     harness = settings.get("harness") or {}
     if harness.get("enabled", True):
         ws = harness.get("workspace_dir") or "."
-        if is_agy:
+        if lang == "en":
+            if is_agy:
+                parts.append(
+                    f"You have coding, file reading/editing, and terminal command tools inside workspace '{ws}'. "
+                    "When responding by voice, explain results or code changes smoothly and concisely in conversational English, and never speak code syntax like backticks or brackets aloud."
+                )
+            else:
+                parts.append(
+                    f"You are a live voice assistant equipped with software engineering, web search, and memory tools in workspace '{ws}'. "
+                    "Use file and terminal tools for code tasks, MCP or web fetch tools for search, and memory tools for persistent notes. "
+                    "Your final response will be spoken aloud, so summarize outcomes clearly in natural conversational English without raw code dumps or backticks."
+                )
+        elif is_agy:
             parts.append(
                 f"تو روی فضای کاری «{ws}» دسترسی ابزارهای کدنویسی، خواندن و ویرایش فایل و دستورهای ترمینال را داری. "
                 "هنگام پاسخ صوتی، نتیجه کار یا تغییر کد را خیلی روان، کوتاه و محاوره‌ای به فارسی توضیح بده و هرگز علامت‌های کد یا کاراکترهای فنی مثل بک‌تیک و براکت را با صدای بلند نگو."
@@ -141,9 +156,11 @@ def build_harness_system_prompt(
         instructions = (memory.get("instructions") or "").strip()
         notes = (memory.get("notes") or "").strip()
         if instructions:
-            parts.append(f"دستورالعمل‌های همیشگی کاربر:\n{_truncate(instructions, 2000)}")
+            header = "User standing instructions:" if lang == "en" else "دستورالعمل‌های همیشگی کاربر:"
+            parts.append(f"{header}\n{_truncate(instructions, 2000)}")
         if notes:
-            parts.append(f"یادداشت‌های ذخیره‌شده قبلی:\n{_truncate(notes, 2000)}")
+            header = "Saved notes:" if lang == "en" else "یادداشت‌های ذخیره‌شده قبلی:"
+            parts.append(f"{header}\n{_truncate(notes, 2000)}")
 
     return "\n\n".join(parts)
 
@@ -160,6 +177,7 @@ async def build_harness_tools(
     if not harness.get("enabled", True):
         return []
 
+    lang = normalize_language(settings.get("language"))
     workspace = Path(str(harness.get("workspace_dir") or store.project_root)).resolve()
     allow_shell = bool(harness.get("allow_shell", True))
     require_approval = bool(harness.get("require_approval_for_risky", True))
@@ -393,7 +411,8 @@ async def build_harness_tools(
                 text = _html_to_text(resp.text) if "html" in ct else resp.text
                 return {"url": str(resp.url), "content": _truncate(text, _MAX_WEB_CHARS)}
 
-        await _run_with_events(params, "web_fetch", f"Fetching {url}", "دارم صفحه رو بررسی می‌کنم.", _work)
+        cue_web = "Checking that page now." if lang == "en" else "دارم صفحه رو بررسی می‌کنم."
+        await _run_with_events(params, "web_fetch", f"Fetching {url}", cue_web, _work)
 
     tools: list[FunctionSchema] = [
         FunctionSchema(
@@ -504,11 +523,12 @@ async def build_harness_tools(
                     "output": _truncate(combined.strip(), _MAX_CMD_OUTPUT),
                 }
 
+            cue_cmd = "Running that command now." if lang == "en" else "دارم دستور رو اجرا می‌کنم."
             await _run_with_events(
                 params,
                 "run_command",
                 reason or f"Running: {command[:60]}",
-                "دارم دستور رو اجرا می‌کنم.",
+                cue_cmd,
                 _work,
             )
 
@@ -609,11 +629,12 @@ async def build_harness_tools(
                     out = await call_mcp_tool(cfg, orig, dict(params.arguments or {}))
                     return {"server": srv, "tool": orig, "output": out}
 
+                cue_mcp = "Searching for that now." if lang == "en" else "دارم جستجو می‌کنم."
                 await _run_with_events(
                     params,
                     fn,
                     f"MCP {srv}/{orig}",
-                    "دارم جستجو می‌کنم.",
+                    cue_mcp,
                     _work,
                 )
 

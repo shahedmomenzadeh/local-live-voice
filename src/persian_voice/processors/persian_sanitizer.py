@@ -16,7 +16,8 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from persian_voice.text_norm import normalize_persian_text
+from persian_voice.config import normalize_language
+from persian_voice.text_norm import normalize_text
 
 _START_INTERRUPTION_FRAME = getattr(frames, "StartInterruptionFrame", None)
 _INTERRUPTION_TYPES: tuple[type[Frame], ...] = tuple(
@@ -52,9 +53,10 @@ class PersianSanitizerProcessor(FrameProcessor):
     - Clears its internal buffer immediately on interruption or cancellation.
     """
 
-    def __init__(self, *, comma_min_chars: int = 24, **kwargs):
+    def __init__(self, *, comma_min_chars: int = 24, language: str = "fa", **kwargs):
         super().__init__(**kwargs)
         self._comma_min_chars = max(1, comma_min_chars)
+        self._language = normalize_language(language)
         self._buffer = ""
 
     @property
@@ -79,7 +81,7 @@ class PersianSanitizerProcessor(FrameProcessor):
             end_idx = match.end()
             is_sentence_end = any(ch in _SENTENCE_END_CHARS for ch in delimiter)
             candidate_raw = self._buffer[:end_idx]
-            normalized = normalize_persian_text(candidate_raw)
+            normalized = normalize_text(candidate_raw, language=self._language)
 
             if is_sentence_end:
                 self._buffer = self._buffer[end_idx:]
@@ -108,7 +110,7 @@ class PersianSanitizerProcessor(FrameProcessor):
                     break
                 m_end = m.end()
                 m_delim = m.group(0)
-                m_norm = normalize_persian_text(self._buffer[:m_end])
+                m_norm = normalize_text(self._buffer[:m_end], language=self._language)
                 if any(ch in _SENTENCE_END_CHARS for ch in m_delim) or (
                     len(m_norm) >= self._comma_min_chars
                 ):
@@ -127,7 +129,7 @@ class PersianSanitizerProcessor(FrameProcessor):
     async def _flush_remaining(self, direction: FrameDirection) -> None:
         if not self._buffer:
             return
-        normalized = normalize_persian_text(self._buffer)
+        normalized = normalize_text(self._buffer, language=self._language)
         self._buffer = ""
         if normalized and _has_speakable_content(normalized):
             await self.push_frame(LLMTextFrame(text=normalized), direction)

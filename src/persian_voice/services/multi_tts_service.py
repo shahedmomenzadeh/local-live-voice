@@ -1,4 +1,4 @@
-"""Pipecat TTSService routing synthesis to the selected Persian TTS engine."""
+"""Pipecat TTSService routing synthesis to the selected Persian or English TTS engine."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from pipecat.services.tts_service import TTSService, TextAggregationMode
 from pipecat.transcriptions.language import Language
 from pipecat.utils.tracing.service_decorators import traced_tts
 
+from persian_voice.config import normalize_language
 from persian_voice.services.tts_engines import (
     SAMPLE_RATE,
     TTSRegistry,
@@ -26,7 +27,7 @@ from persian_voice.services.tts_engines import (
 
 
 class MultiModelTTSService(TTSService):
-    """Switchable 24 kHz Persian TTSService backed by TTSRegistry."""
+    """Switchable 24 kHz Persian/English TTSService backed by TTSRegistry."""
 
     def __init__(
         self,
@@ -34,6 +35,7 @@ class MultiModelTTSService(TTSService):
         registry: TTSRegistry,
         model_id: str | None = None,
         voice_id: str | None = None,
+        language: str = "fa",
         sample_rate: int = SAMPLE_RATE,
         chunk_ms: int = 100,
         **kwargs,
@@ -41,18 +43,20 @@ class MultiModelTTSService(TTSService):
         chosen_model = model_id or registry.active_model_id
         chosen_voice = voice_id or registry.active_voice_id
         validate_model_voice(chosen_model, chosen_voice)
+        norm_lang = normalize_language(language)
 
         super().__init__(
             text_aggregation_mode=TextAggregationMode.TOKEN,
             push_start_frame=True,
             push_stop_frames=True,
             sample_rate=sample_rate,
-            settings=TTSSettings(model=chosen_model, voice=chosen_voice, language="fa"),
+            settings=TTSSettings(model=chosen_model, voice=chosen_voice, language=norm_lang),
             **kwargs,
         )
         self._registry = registry
         self._model_id = chosen_model
         self._voice_id = chosen_voice
+        self._language = norm_lang
         samples_per_chunk = max(1, int(sample_rate * (chunk_ms / 1000.0)))
         self._chunk_bytes = samples_per_chunk * 2
         self._registry.register_listener(self)
@@ -75,6 +79,8 @@ class MultiModelTTSService(TTSService):
         return True
 
     def language_to_service_language(self, language: Language) -> str | None:
+        if language == Language.EN:
+            return "en"
         return "fa"
 
     async def cleanup(self) -> None:

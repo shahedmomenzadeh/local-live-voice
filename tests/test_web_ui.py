@@ -23,6 +23,9 @@ def test_web_ui_routes_and_controls(tmp_path: Path):
                 'id="textInput"',
                 'id="voiceBtn"',
                 'id="voiceModal"',
+                'id="langToggle"',
+                'id="langFaBtn"',
+                'id="langEnBtn"',
                 'id="settingsBtn"',
                 'id="settingsModal"',
                 'id="logBtn"',
@@ -58,7 +61,9 @@ def test_tts_picker_and_sample_endpoints(tmp_path: Path):
             "tiny-ava",
             "tiny-voca-persian",
             "gooya-v2",
+            "kokoro-82m",
         ]
+        assert payload["language"] in ("fa", "en")
 
         select_resp = client.post(
             "/api/tts/select",
@@ -77,6 +82,28 @@ def test_tts_picker_and_sample_endpoints(tmp_path: Path):
         assert sample_resp.status_code == 200
         assert sample_resp.headers["content-type"].startswith("audio/wav")
         assert sample_resp.content[:4] == b"RIFF"
+
+        kokoro_sample = client.get("/api/tts/sample?model=kokoro-82m&voice=af_heart")
+        assert kokoro_sample.status_code == 200
+        assert kokoro_sample.headers["content-type"].startswith("audio/wav")
+        assert kokoro_sample.content[:4] == b"RIFF"
+
+        # Language switching updates active voice and rejects invalid languages.
+        en_resp = client.post("/api/language", json={"language": "en"})
+        assert en_resp.status_code == 200
+        assert en_resp.json() == {
+            "language": "en",
+            "active_model": "kokoro-82m",
+            "active_voice": "af_heart",
+        }
+        assert client.get("/api/language").json()["language"] == "en"
+
+        bad_lang = client.post("/api/language", json={"language": "fr"})
+        assert bad_lang.status_code == 400
+
+        fa_resp = client.post("/api/language", json={"language": "fa"})
+        assert fa_resp.status_code == 200
+        assert fa_resp.json()["language"] == "fa"
 
         # Restore default selection
         client.post("/api/tts/select", json={"model": "ava-82m", "voice": "ava"})

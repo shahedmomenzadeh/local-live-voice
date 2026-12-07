@@ -1,5 +1,5 @@
 const RTVI_VERSION = "2.4.0";
-const STORAGE_KEY = "persian_voice_selection_v1";
+const STORAGE_KEY = "persian_voice_selection_v2";
 
 const STATE_LABELS = {
   idle: "Ready",
@@ -257,6 +257,9 @@ class VoiceClient {
 
     this.voiceBtn = document.getElementById("voiceBtn");
     this.voiceBtnLabel = document.getElementById("voiceBtnLabel");
+    this.voiceLangBadge = document.getElementById("voiceLangBadge");
+    this.langFaBtn = document.getElementById("langFaBtn");
+    this.langEnBtn = document.getElementById("langEnBtn");
     this.voiceModal = document.getElementById("voiceModal");
     this.voiceBackdrop = document.getElementById("voiceBackdrop");
     this.closeVoiceBtn = document.getElementById("closeVoiceBtn");
@@ -312,6 +315,7 @@ class VoiceClient {
     this.lastUserInputAt = 0;
 
     this.catalog = [];
+    this.activeLanguage = "fa";
     this.activeModelId = "ava-82m";
     this.activeVoiceId = "ava";
     this.viewedModelId = "ava-82m";
@@ -344,6 +348,12 @@ class VoiceClient {
     this.voiceBtn.addEventListener("click", () => this.toggleVoiceModal());
     this.closeVoiceBtn.addEventListener("click", () => this.toggleVoiceModal(false));
     this.voiceBackdrop.addEventListener("click", () => this.toggleVoiceModal(false));
+    if (this.langFaBtn) {
+      this.langFaBtn.addEventListener("click", () => this.setLanguage("fa"));
+    }
+    if (this.langEnBtn) {
+      this.langEnBtn.addEventListener("click", () => this.setLanguage("en"));
+    }
 
     this.sampleAudio.addEventListener("ended", () => {
       this.playingSampleKey = null;
@@ -379,30 +389,92 @@ class VoiceClient {
       if (!resp.ok) return;
       const data = await resp.json();
       this.catalog = data.models || [];
-      this.activeModelId = data.active_model || "ava-82m";
-      this.activeVoiceId = data.active_voice || "ava";
+      this.activeLanguage = data.language === "en" ? "en" : "fa";
+      this.activeModelId = data.active_model || (this.activeLanguage === "en" ? "kokoro-82m" : "ava-82m");
+      this.activeVoiceId = data.active_voice || (this.activeLanguage === "en" ? "af_heart" : "ava");
 
-      try {
-        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-        if (saved && saved.model && saved.voice && this._findVoice(saved.model, saved.voice)) {
-          this.activeModelId = saved.model;
-          this.activeVoiceId = saved.voice;
-          await fetch("/api/tts/select", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: saved.model, voice: saved.voice }),
-          });
-        }
-      } catch {
-        // Ignore invalid localStorage
+      const visible = this._visibleModels();
+      if (!visible.some((m) => m.id === this.activeModelId) && visible.length) {
+        this.viewedModelId = visible[0].id;
+      } else {
+        this.viewedModelId = this.activeModelId;
       }
-
-      this.viewedModelId = this.activeModelId;
-      this._updateVoiceButtonLabel();
-      this._renderModelTabs();
-      this._renderVoiceGrid();
+      this._syncLanguageUi();
     } catch (err) {
       console.warn("Failed to load TTS catalog:", err);
+    }
+  }
+
+  _voiceMatchesLanguage(voice, lang) {
+    const tag = String(voice?.language || "").toUpperCase();
+    return lang === "en" ? tag.includes("EN") : tag.includes("FA");
+  }
+
+  _visibleModels() {
+    const filtered = this.catalog.filter(
+      (m) => !Array.isArray(m.languages) || m.languages.includes(this.activeLanguage)
+    );
+    return filtered.length ? filtered : this.catalog;
+  }
+
+  _visibleVoices(model) {
+    if (!model || !Array.isArray(model.voices)) return [];
+    const filtered = model.voices.filter((v) =>
+      this._voiceMatchesLanguage(v, this.activeLanguage)
+    );
+    return filtered.length ? filtered : model.voices;
+  }
+
+  _syncLanguageUi() {
+    const isEn = this.activeLanguage === "en";
+    document.documentElement.lang = this.activeLanguage;
+    if (this.langFaBtn) {
+      this.langFaBtn.classList.toggle("is-active", !isEn);
+      this.langFaBtn.setAttribute("aria-pressed", String(!isEn));
+    }
+    if (this.langEnBtn) {
+      this.langEnBtn.classList.toggle("is-active", isEn);
+      this.langEnBtn.setAttribute("aria-pressed", String(isEn));
+    }
+    if (this.voiceLangBadge) {
+      this.voiceLangBadge.textContent = isEn ? "EN" : "FA";
+    }
+    this.textInput.placeholder = isEn ? "Type a message..." : "پیام بنویسید...";
+
+    const visible = this._visibleModels();
+    if (!visible.some((m) => m.id === this.viewedModelId) && visible.length) {
+      this.viewedModelId = visible[0].id;
+    }
+    this._updateVoiceButtonLabel();
+    this._renderModelTabs();
+    this._renderVoiceGrid();
+  }
+
+  async setLanguage(lang) {
+    const target = lang === "en" ? "en" : "fa";
+    if (target === this.activeLanguage) return;
+    try {
+      const resp = await fetch("/api/language", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language: target }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Language switch failed (${resp.status})`);
+      }
+      const data = await resp.json();
+      this.activeLanguage = data.language === "en" ? "en" : "fa";
+      this.activeModelId = data.active_model;
+      this.activeVoiceId = data.active_voice;
+      this.viewedModelId = data.active_model;
+      this._syncLanguageUi();
+      const note = this.connected ? " — reconnect to apply new ASR & prompt" : "";
+      this.addLog(
+        "system",
+        `Language switched to ${this.activeLanguage === "en" ? "English (Niagara ASR + Kokoro-82M)" : "Persian (Shenava ASR + Ava)"}${note}`
+      );
+    } catch (err) {
+      this.addLog("error", `Failed to switch language: ${err.message || err}`);
     }
   }
 
@@ -427,7 +499,10 @@ class VoiceClient {
     this.voiceBackdrop.hidden = !willOpen;
     this.voiceBtn.setAttribute("aria-expanded", String(willOpen));
     if (willOpen) {
-      this.viewedModelId = this.activeModelId;
+      const visible = this._visibleModels();
+      this.viewedModelId = visible.some((m) => m.id === this.activeModelId)
+        ? this.activeModelId
+        : (visible[0]?.id || this.activeModelId);
       this._renderModelTabs();
       this._renderVoiceGrid();
     } else {
@@ -437,7 +512,7 @@ class VoiceClient {
 
   _renderModelTabs() {
     this.modelTabs.innerHTML = "";
-    for (const model of this.catalog) {
+    for (const model of this._visibleModels()) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.role = "tab";
@@ -473,7 +548,7 @@ class VoiceClient {
     this.voiceGrid.innerHTML = "";
     if (!model) return;
 
-    for (const voice of model.voices) {
+    for (const voice of this._visibleVoices(model)) {
       const key = `${model.id}::${voice.id}`;
       const isSelected = model.id === this.activeModelId && voice.id === this.activeVoiceId;
       const isLoading = this.loadingSampleKey === key;
@@ -550,10 +625,9 @@ class VoiceClient {
     this._renderVoiceGrid();
 
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ model: model.id, voice: voice.id })
-      );
+      const existing = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") || {};
+      existing[this.activeLanguage] = { model: model.id, voice: voice.id };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(existing));
     } catch {
       // ignore storage errors
     }
@@ -745,6 +819,7 @@ class VoiceClient {
           sdp: offer.sdp,
           type: offer.type,
           request_data: {
+            language: this.activeLanguage,
             tts_model: this.activeModelId,
             tts_voice: this.activeVoiceId,
           },

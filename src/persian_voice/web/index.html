@@ -3,11 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Persian Live Voice</title>
+  <title>Live Voice AI</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body data-state="idle">
   <main class="stage">
+    <div id="langToggle" class="lang-switcher" role="group" aria-label="Voice Language">
+      <button id="langFaBtn" type="button" class="lang-pill-btn is-active" data-lang="fa" aria-pressed="true">فارسی · FA</button>
+      <button id="langEnBtn" type="button" class="lang-pill-btn" data-lang="en" aria-pressed="false">English · EN</button>
+    </div>
+
     <section class="orb-section" aria-label="Live Voice Orb">
       <div class="orb-ambient" aria-hidden="true"></div>
       <canvas id="orbCanvas" width="640" height="640" aria-label="Voice activity visualizer"></canvas>
@@ -135,7 +140,7 @@
   <section id="voiceModal" class="voice-modal" role="dialog" aria-modal="true" aria-labelledby="voiceModalTitle" hidden>
     <header class="voice-modal-header">
       <div>
-        <h2 id="voiceModalTitle">Choose a Voice</h2>
+        <h2 id="voiceModalTitle">Choose a Voice <span id="voiceLangBadge" class="voice-lang-badge">FA</span></h2>
         <p id="modelSubtitle" class="voice-modal-subtitle">Select a TTS model and click a voice to preview &amp; activate</p>
       </div>
       <button id="closeVoiceBtn" type="button" class="drawer-btn" aria-label="Close voice picker">✕</button>
@@ -350,7 +355,7 @@
           <label class="toggle-item"><input id="harnessAllowShell" type="checkbox" /> Allow shell commands (<code>run_command</code>)</label>
           <label class="toggle-item"><input id="harnessRequireApproval" type="checkbox" /> Ask approval before risky commands (<code>git push</code>, <code>rm -rf</code>, etc.)</label>
           <label class="toggle-item"><input id="harnessMemoryEnabled" type="checkbox" /> Inject persistent memory (<code>instructions.md</code> &amp; <code>notes.md</code>)</label>
-          <label class="toggle-item"><input id="harnessSpokenUpdates" type="checkbox" /> Speak brief Persian status cues during long tool calls</label>
+          <label class="toggle-item"><input id="harnessSpokenUpdates" type="checkbox" /> Speak brief status cues during long tool calls</label>
         </div>
 
         <div class="field-grid memory-grid">

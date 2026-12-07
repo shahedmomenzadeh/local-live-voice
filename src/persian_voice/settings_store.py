@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from persian_voice.config import PipelineConfig
+from persian_voice.config import PipelineConfig, normalize_language
 
 _MASK_BULLETS = "••••"
 _SENSITIVE_KEY_PARTS = ("KEY", "TOKEN", "SECRET", "PASS", "AUTH")
@@ -135,8 +135,13 @@ class SettingsStore:
         return self._memory_dir
 
     def _default_data(self) -> dict[str, Any]:
-        cfg = PipelineConfig.from_env(self._project_root, reload_dotenv=False)
+        cfg = PipelineConfig.from_env(reload_dotenv=False)
         return {
+            "language": cfg.language,
+            "tts_by_language": {
+                "fa": {"model": "ava-82m", "voice": "ava"},
+                "en": {"model": "kokoro-82m", "voice": "af_heart"},
+            },
             "llm": {
                 "provider": "local",
                 "local": {
@@ -182,6 +187,25 @@ class SettingsStore:
         base = self._default_data()
         if not isinstance(loaded, dict):
             return base
+
+        if "language" in loaded and loaded.get("language") is not None:
+            base["language"] = normalize_language(
+                str(loaded.get("language")),
+                default=base["language"],
+            )
+
+        loaded_tts_by_lang = loaded.get("tts_by_language")
+        if isinstance(loaded_tts_by_lang, dict):
+            for lang_code in ("fa", "en"):
+                entry = loaded_tts_by_lang.get(lang_code)
+                if isinstance(entry, dict):
+                    model = str(entry.get("model") or "").strip()
+                    voice = str(entry.get("voice") or "").strip()
+                    if model and voice:
+                        base["tts_by_language"][lang_code] = {
+                            "model": model,
+                            "voice": voice,
+                        }
 
         loaded_llm = loaded.get("llm")
         if isinstance(loaded_llm, dict):
@@ -316,9 +340,49 @@ class SettingsStore:
             if incoming and not _looks_masked(incoming):
                 dst["api_key"] = incoming
 
+    def get_language(self) -> str:
+        """Return the currently persisted language ('fa' or 'en')."""
+        with self._lock:
+            return normalize_language(self._data.get("language"))
+
+    def get_tts_for_language(self, language: str) -> tuple[str, str]:
+        """Return persisted (model, voice) for the specified language."""
+        lang = normalize_language(language)
+        with self._lock:
+            entry = (self._data.get("tts_by_language") or {}).get(lang) or {}
+            model = str(entry.get("model") or "").strip()
+            voice = str(entry.get("voice") or "").strip()
+        if model and voice:
+            return model, voice
+        return ("kokoro-82m", "af_heart") if lang == "en" else ("ava-82m", "ava")
+
+    def set_tts_for_language(self, language: str, model: str, voice: str) -> None:
+        """Persist the preferred (model, voice) for the specified language."""
+        lang = normalize_language(language)
+        with self._lock:
+            tts_map = self._data.setdefault("tts_by_language", {})
+            tts_map[lang] = {"model": model, "voice": voice}
+            self._save_locked()
+
     def update(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Merge updates, preserve omitted/masked secrets, persist, and return public view."""
         with self._lock:
+            if "language" in payload and payload["language"] is not None:
+                raw_lang = str(payload["language"]).strip().lower()
+                if raw_lang in ("fa", "en"):
+                    self._data["language"] = raw_lang
+
+            tts_map_in = payload.get("tts_by_language")
+            if isinstance(tts_map_in, dict):
+                tts_map = self._data.setdefault("tts_by_language", {})
+                for lang_code in ("fa", "en"):
+                    entry = tts_map_in.get(lang_code)
+                    if isinstance(entry, dict):
+                        model = str(entry.get("model") or "").strip()
+                        voice = str(entry.get("voice") or "").strip()
+                        if model and voice:
+                            tts_map[lang_code] = {"model": model, "voice": voice}
+
             llm_in = payload.get("llm")
             if isinstance(llm_in, dict):
                 provider = llm_in.get("provider")

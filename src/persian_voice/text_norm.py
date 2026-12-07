@@ -1,4 +1,4 @@
-"""Persian text normalization and Markdown/artifact stripping for TTS."""
+"""Persian & English text normalization and Markdown/artifact stripping for TTS."""
 
 from __future__ import annotations
 
@@ -52,8 +52,25 @@ _EMOJI_RE = re.compile(
 # Latin punctuation -> Persian equivalents (avoid turning decimal/thousands commas into Persian comma).
 _LATIN_COMMA_RE = re.compile(r"(?<!\d),(?!\d)")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.!؟?،؛])")
+_SPACE_BEFORE_EN_PUNCT_RE = re.compile(r"\s+([.,!?;:])")
 
 _MULTISPACE_RE = re.compile(r"\s+")
+
+
+def _strip_markdown_and_emojis(text: str) -> str:
+    cleaned = text
+    cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
+    cleaned = _UNCLOSED_FENCE_RE.sub(" ", cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _MD_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _MD_HEADING_RE.sub("", cleaned)
+    cleaned = _MD_BLOCKQUOTE_RE.sub("", cleaned)
+    cleaned = _MD_LIST_PREFIX_RE.sub("", cleaned)
+    cleaned = _MD_EMPHASIS_RE.sub("", cleaned)
+    cleaned = _EMOJI_RE.sub(" ", cleaned)
+    return cleaned
 
 
 def normalize_persian_text(text: str) -> str:
@@ -65,22 +82,8 @@ def normalize_persian_text(text: str) -> str:
     if not text:
         return ""
 
-    cleaned = text
-
-    # 1. Strip Markdown code blocks, links, URLs, and formatting syntax.
-    cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
-    cleaned = _UNCLOSED_FENCE_RE.sub(" ", cleaned)
-    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
-    cleaned = _MD_IMAGE_RE.sub(" ", cleaned)
-    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
-    cleaned = _URL_RE.sub(" ", cleaned)
-    cleaned = _MD_HEADING_RE.sub("", cleaned)
-    cleaned = _MD_BLOCKQUOTE_RE.sub("", cleaned)
-    cleaned = _MD_LIST_PREFIX_RE.sub("", cleaned)
-    cleaned = _MD_EMPHASIS_RE.sub("", cleaned)
-
-    # 2. Strip emojis and pictographs.
-    cleaned = _EMOJI_RE.sub(" ", cleaned)
+    # 1-2. Strip Markdown code blocks, links, URLs, formatting syntax, and emojis.
+    cleaned = _strip_markdown_and_emojis(text)
 
     # 3. Map Arabic letters to standard Persian.
     cleaned = cleaned.translate(_ARABIC_TO_PERSIAN_MAP)
@@ -100,3 +103,23 @@ def normalize_persian_text(text: str) -> str:
     cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip()
 
     return cleaned
+
+
+def normalize_english_text(text: str) -> str:
+    """Normalize spoken English text while keeping standard ASCII punctuation intact."""
+    if not text:
+        return ""
+
+    cleaned = _strip_markdown_and_emojis(text)
+    cleaned = _ZERO_WIDTH_JUNK_RE.sub("", cleaned)
+    cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _SPACE_BEFORE_EN_PUNCT_RE.sub(r"\1", cleaned)
+    cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip()
+    return cleaned
+
+
+def normalize_text(text: str, language: str = "fa") -> str:
+    """Normalize LLM text for TTS according to the active language ('fa' or 'en')."""
+    if (language or "").strip().lower() == "en":
+        return normalize_english_text(text)
+    return normalize_persian_text(text)

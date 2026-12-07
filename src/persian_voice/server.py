@@ -21,10 +21,15 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 from pydantic import BaseModel, Field
 
+from persian_voice.config import PipelineConfig, SUPPORTED_LANGUAGES, normalize_language
 from persian_voice.services.agy_llm_service import check_agy_status, check_openai_endpoint
 from persian_voice.services.approval_manager import get_approval_manager
 from persian_voice.services.mcp_client import sync_mcp_server_to_agy, test_mcp_server
-from persian_voice.services.tts_engines import get_tts_registry
+from persian_voice.services.tts_engines import (
+    default_tts_for_language,
+    get_tts_registry,
+    voice_matches_language,
+)
 from persian_voice.settings_store import SettingsStore, get_settings_store
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -33,6 +38,10 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 class TTSSelectRequest(BaseModel):
     model: str
     voice: str
+
+
+class LanguageSelectRequest(BaseModel):
+    language: str
 
 
 class LLMCheckRequest(BaseModel):
@@ -125,9 +134,72 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
     async def index():
         return FileResponse(WEB_DIR / "index.html")
 
+    def _select_language_voice(lang: str) -> tuple[str, str]:
+        registry = get_tts_registry()
+        model_id, voice_id = store.get_tts_for_language(lang)
+        try:
+            return registry.select(model_id, voice_id)
+        except KeyError:
+            fb_model, fb_voice = default_tts_for_language(lang)
+            return registry.select(fb_model, fb_voice)
+
+    def _schedule_language_preload(lang: str, model_id: str) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
+        async def _warm() -> None:
+            try:
+                cfg = PipelineConfig.from_env(store.project_root, reload_dotenv=False)
+                if lang == "en":
+                    from persian_voice.services.niagara_stt import get_shared_niagara_bundle
+
+                    await asyncio.to_thread(get_shared_niagara_bundle, cfg)
+                else:
+                    from persian_voice.services.shenava_stt import get_shared_recognizer
+
+                    await asyncio.to_thread(get_shared_recognizer, cfg)
+            except Exception as exc:
+                logger.warning(f"Background ASR preload failed for language={lang}: {exc}")
+            try:
+                await asyncio.to_thread(get_tts_registry().preload, model_id)
+            except Exception as exc:
+                logger.warning(f"Background TTS preload failed for {model_id}: {exc}")
+
+        warm_task = asyncio.create_task(_warm())
+        active_tasks.add(warm_task)
+        warm_task.add_done_callback(active_tasks.discard)
+
+    @app.get("/api/language")
+    async def get_language():
+        registry = get_tts_registry()
+        return {
+            "language": store.get_language(),
+            "active_model": registry.active_model_id,
+            "active_voice": registry.active_voice_id,
+        }
+
+    @app.post("/api/language")
+    async def select_language(payload: LanguageSelectRequest):
+        raw_lang = (payload.language or "").strip().lower()
+        if raw_lang not in SUPPORTED_LANGUAGES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported language {payload.language!r}; expected 'fa' or 'en'.",
+            )
+        store.update({"language": raw_lang})
+        model_id, voice_id = _select_language_voice(raw_lang)
+        _schedule_language_preload(raw_lang, model_id)
+        return {
+            "language": raw_lang,
+            "active_model": model_id,
+            "active_voice": voice_id,
+        }
+
     @app.get("/api/tts/models")
     async def list_tts_models():
-        return get_tts_registry().serialize_catalog()
+        catalog = get_tts_registry().serialize_catalog()
+        catalog["language"] = store.get_language()
+        return catalog
 
     @app.post("/api/tts/select")
     async def select_tts_voice(payload: TTSSelectRequest):
@@ -136,6 +208,14 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
             model_id, voice_id = registry.select(payload.model, payload.voice)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        active_lang = store.get_language()
+        if voice_matches_language(model_id, voice_id, active_lang):
+            store.set_tts_for_language(active_lang, model_id, voice_id)
+        elif voice_matches_language(model_id, voice_id, "en"):
+            store.set_tts_for_language("en", model_id, voice_id)
+        elif voice_matches_language(model_id, voice_id, "fa"):
+            store.set_tts_for_language("fa", model_id, voice_id)
 
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             async def _warm_tts() -> None:
@@ -174,7 +254,12 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
 
     @app.post("/api/settings")
     async def update_settings(payload: dict):
+        prev_lang = store.get_language()
         updated = store.update(payload or {})
+        new_lang = normalize_language(updated.get("language"), default=prev_lang)
+        if new_lang != prev_lang:
+            model_id, _ = _select_language_voice(new_lang)
+            _schedule_language_preload(new_lang, model_id)
         return {"settings": updated}
 
     @app.post("/api/llm/check")
