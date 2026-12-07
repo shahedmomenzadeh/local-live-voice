@@ -8,7 +8,7 @@ dependencies = [
     "ava-tts",
     "huggingface-hub>=0.34.4",
     "numpy>=1.26.4",
-    "pipecat-ai-small-webrtc-prebuilt>=2.5.0",
+    "pipecat-ai-prebuilt>=1.5.0",
     "pipecat-ai[openai,silero,webrtc]>=1.18.0",
     "python-dotenv>=1.2.4",
     "sherpa-onnx>=2.0.3",
