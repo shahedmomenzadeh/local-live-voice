@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -135,6 +136,18 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
             model_id, voice_id = registry.select(payload.model, payload.voice)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            async def _warm_tts() -> None:
+                try:
+                    await asyncio.to_thread(registry.preload, model_id)
+                except Exception as exc:
+                    logger.warning(f"Background TTS preload failed for {model_id}: {exc}")
+
+            warm_task = asyncio.create_task(_warm_tts())
+            active_tasks.add(warm_task)
+            warm_task.add_done_callback(active_tasks.discard)
+
         return {"active_model": model_id, "active_voice": voice_id}
 
     @app.get("/api/tts/sample")

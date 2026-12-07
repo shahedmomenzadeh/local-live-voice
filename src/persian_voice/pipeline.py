@@ -15,6 +15,17 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema  # noqa:
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema  # noqa: E402
 from pipecat.audio.vad.silero import SileroVADAnalyzer  # noqa: E402
 from pipecat.audio.vad.vad_analyzer import VADParams  # noqa: E402
+from pipecat.frames.frames import (  # noqa: E402
+    BotSpeakingFrame,
+    FunctionCallInProgressFrame,
+    FunctionCallResultFrame,
+    FunctionCallsStartedFrame,
+    InterimTranscriptionFrame,
+    LLMTextFrame,
+    TranscriptionFrame,
+    UserSpeakingFrame,
+    UserStartedSpeakingFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline  # noqa: E402
 from pipecat.pipeline.runner import PipelineRunner  # noqa: E402
 from pipecat.pipeline.task import PipelineParams, PipelineTask  # noqa: E402
@@ -23,6 +34,7 @@ from pipecat.processors.aggregators.llm_response_universal import (  # noqa: E40
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame  # noqa: E402
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments  # noqa: E402
 from pipecat.services.llm_service import LLMService  # noqa: E402
 from pipecat.services.openai.llm import OpenAILLMService  # noqa: E402
@@ -153,6 +165,7 @@ def create_llm_service(
     return TolerantOpenAILLMService(
         api_key=api_key,
         base_url=base_url,
+        function_call_timeout_secs=180.0,
         settings=TolerantOpenAILLMService.Settings(
             model=model,
             temperature=temperature,
@@ -291,6 +304,19 @@ def create_pipeline_task(
             audio_in_sample_rate=config.asr_sample_rate,
             audio_out_sample_rate=config.tts_sample_rate,
             enable_metrics=True,
+        ),
+        idle_timeout_secs=600,
+        idle_timeout_frames=(
+            BotSpeakingFrame,
+            InterimTranscriptionFrame,
+            TranscriptionFrame,
+            UserSpeakingFrame,
+            UserStartedSpeakingFrame,
+            FunctionCallsStartedFrame,
+            FunctionCallInProgressFrame,
+            FunctionCallResultFrame,
+            LLMTextFrame,
+            RTVIServerMessageFrame,
         ),
     )
 

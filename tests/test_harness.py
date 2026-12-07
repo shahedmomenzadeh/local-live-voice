@@ -391,3 +391,70 @@ def test_tolerant_sse_decoder_skips_empty_id_only_events():
     assert len(events) == 2
     assert json.loads(events[0].data)["choices"][0]["delta"]["content"] == "سلام"
     assert events[1].data == "[DONE]"
+
+
+def test_list_files_and_grep_prune_skipped_dirs_and_stay_nonblocking(tmp_path: Path):
+    ws = tmp_path / "ws"
+    (ws / "src").mkdir(parents=True)
+    (ws / ".venv" / "lib").mkdir(parents=True)
+    (ws / ".cache").mkdir(parents=True)
+    (ws / "src" / "app.py").write_text("needle_token = 123\n", encoding="utf-8")
+    (ws / ".venv" / "lib" / "huge.py").write_text("needle_token = 999\n", encoding="utf-8")
+    (ws / ".cache" / "secret.py").write_text("needle_token = 888\n", encoding="utf-8")
+
+    store = SettingsStore(ws, settings_path=tmp_path / "settings.json")
+    approvals = ApprovalManager()
+    settings = {
+        "harness": {
+            "enabled": True,
+            "workspace_dir": str(ws),
+            "allow_shell": False,
+            "require_approval_for_risky": True,
+            "memory_enabled": False,
+            "spoken_tool_updates": True,
+        },
+        "mcp_servers": [],
+    }
+
+    async def _run():
+        tools = await build_harness_tools(settings, store, approvals, mcp_tools_override=[])
+        by_name = {t.name: t._handler for t in tools}
+        llm = _FakeLLM()
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        async def invoke(name: str, arguments: dict):
+            results = []
+
+            async def _cb(res, **_kwargs):
+                results.append(res)
+
+            params = FunctionCallParams(
+                function_name=name,
+                tool_call_id="tc-prune",
+                arguments=arguments,
+                llm=llm,
+                pipeline_worker=None,
+                context=LLMContext(),
+                result_callback=_cb,
+            )
+            await by_name[name](params)
+            return results[0]
+
+        _, listed, grepped = await asyncio.gather(
+            ticker(),
+            invoke("list_files", {"path": ".", "pattern": "*.py"}),
+            invoke("grep_search", {"query": "needle_token"}),
+        )
+        assert ticks == 5
+        assert listed["files"] == ["src/app.py"]
+        assert grepped["matches"] == ["src/app.py:1: needle_token = 123"]
+        # Fast local file tools must not inject spoken TTSSpeakFrame into context.
+        assert not any(type(f).__name__ == "TTSSpeakFrame" for f in llm.frames)
+
+    asyncio.run(_run())

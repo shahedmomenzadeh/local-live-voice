@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import html as html_lib
+import os
 import re
 import time
 from pathlib import Path
@@ -21,6 +23,22 @@ from persian_voice.services.mcp_client import call_mcp_tool, discover_mcp_tools
 from persian_voice.settings_store import SettingsStore
 
 _SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube"}
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        ".cache",
+        "models",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
+_MAX_GREP_FILE_BYTES = 512 * 1024
 _TTSSpeakFrame = getattr(frames, "TTSSpeakFrame", None)
 
 DENY_CMD_PATTERN = re.compile(
@@ -90,7 +108,7 @@ async def _speak_cue(params: FunctionCallParams, enabled: bool, text: str) -> No
     if not enabled or _TTSSpeakFrame is None:
         return
     try:
-        await params.llm.push_frame(_TTSSpeakFrame(text=text))
+        await params.llm.push_frame(_TTSSpeakFrame(text=text, append_to_context=False))
     except Exception:
         pass
 
@@ -174,7 +192,7 @@ async def build_harness_tools(
             preview = (
                 result
                 if isinstance(result, str)
-                else str(result.get("summary") or result.get("output") or result)[:600]
+                else str(result.get("summary") or result.get("output") or result)[:300]
             )
             await _emit_ui(
                 params,
@@ -183,7 +201,7 @@ async def build_harness_tools(
                     "phase": "done",
                     "tool": tool_name,
                     "summary": summary,
-                    "output_preview": _truncate(str(preview), 600),
+                    "output_preview": _truncate(str(preview), 300),
                     "duration_ms": duration_ms,
                 },
             )
@@ -197,17 +215,40 @@ async def build_harness_tools(
                     "phase": "error",
                     "tool": tool_name,
                     "summary": f"{summary} ({exc})",
-                    "output_preview": str(exc)[:600],
+                    "output_preview": str(exc)[:300],
                     "duration_ms": duration_ms,
                 },
             )
             await params.result_callback({"error": str(exc)})
 
+    def _walk_workspace(base: Path, *, include_dirs: bool) -> list[Path]:
+        """Top-down pruned walk inside `workspace` keeping heavy/secret trees untouched."""
+        if base.is_file():
+            return [] if is_secret_path(base) else [base]
+        if not base.is_dir():
+            return []
+        collected: list[Path] = []
+        for root_str, dirs, files in os.walk(base, topdown=True):
+            root_path = Path(root_str)
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in _SKIP_DIRS and not is_secret_path(root_path / d)
+            )
+            if include_dirs:
+                for d in dirs:
+                    collected.append(root_path / d)
+            for fname in sorted(files):
+                fp = root_path / fname
+                if not is_secret_path(fp):
+                    collected.append(fp)
+        return collected
+
     async def _read_file_handler(params: FunctionCallParams) -> None:
         args = params.arguments
         path = str(args.get("path") or "")
 
-        async def _work():
+        def _sync_read():
             target = resolve_workspace_path(workspace, path)
             if not target.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
@@ -218,14 +259,20 @@ async def build_harness_tools(
             body = "\n".join(f"{start + i}: {ln}" for i, ln in enumerate(slice_lines))
             return {"path": str(target.relative_to(workspace)), "content": _truncate(body, _MAX_FILE_CHARS)}
 
-        await _run_with_events(params, "read_file", f"Reading {path}", None, _work)
+        await _run_with_events(
+            params,
+            "read_file",
+            f"Reading {path}",
+            None,
+            lambda: asyncio.to_thread(_sync_read),
+        )
 
     async def _write_file_handler(params: FunctionCallParams) -> None:
         args = params.arguments
         path = str(args.get("path") or "")
         content = str(args.get("content") or "")
 
-        async def _work():
+        def _sync_write():
             target = resolve_workspace_path(workspace, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
@@ -235,7 +282,13 @@ async def build_harness_tools(
                 "bytes": len(content.encode("utf-8")),
             }
 
-        await _run_with_events(params, "write_file", f"Writing {path}", "دارم فایل رو می‌نویسم.", _work)
+        await _run_with_events(
+            params,
+            "write_file",
+            f"Writing {path}",
+            None,
+            lambda: asyncio.to_thread(_sync_write),
+        )
 
     async def _edit_file_handler(params: FunctionCallParams) -> None:
         args = params.arguments
@@ -243,7 +296,7 @@ async def build_harness_tools(
         target_text = str(args.get("target") or "")
         replacement = str(args.get("replacement") or "")
 
-        async def _work():
+        def _sync_edit():
             target = resolve_workspace_path(workspace, path)
             if not target.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
@@ -256,61 +309,76 @@ async def build_harness_tools(
             target.write_text(raw.replace(target_text, replacement, 1), encoding="utf-8")
             return {"ok": True, "path": str(target.relative_to(workspace))}
 
-        await _run_with_events(params, "edit_file", f"Editing {path}", "دارم کد رو ویرایش می‌کنم.", _work)
+        await _run_with_events(
+            params,
+            "edit_file",
+            f"Editing {path}",
+            None,
+            lambda: asyncio.to_thread(_sync_edit),
+        )
 
     async def _list_files_handler(params: FunctionCallParams) -> None:
         args = params.arguments
         path = str(args.get("path") or ".")
         pattern = str(args.get("pattern") or "*")
 
-        async def _work():
+        def _sync_list():
             base = resolve_workspace_path(workspace, path)
             if not base.is_dir():
                 raise NotADirectoryError(f"Not a directory: {path}")
             entries: list[str] = []
-            for p in sorted(base.rglob(pattern)):
-                rel = p.relative_to(workspace)
-                if any(part in (".git", ".venv", "__pycache__", "node_modules", ".cache", "models") for part in rel.parts):
+            for p in _walk_workspace(base, include_dirs=True):
+                rel_posix = p.relative_to(workspace).as_posix()
+                if pattern != "*" and not (
+                    fnmatch.fnmatch(p.name, pattern) or fnmatch.fnmatch(rel_posix, pattern)
+                ):
                     continue
-                if is_secret_path(p):
-                    continue
-                entries.append(rel.as_posix() + ("/" if p.is_dir() else ""))
+                entries.append(rel_posix + ("/" if p.is_dir() else ""))
                 if len(entries) >= 150:
                     break
             return {"files": entries, "count": len(entries)}
 
-        await _run_with_events(params, "list_files", f"Listing {path}", None, _work)
+        await _run_with_events(
+            params,
+            "list_files",
+            f"Listing {path}",
+            None,
+            lambda: asyncio.to_thread(_sync_list),
+        )
 
     async def _grep_search_handler(params: FunctionCallParams) -> None:
         args = params.arguments
         query = str(args.get("query") or "")
         path = str(args.get("path") or ".")
 
-        async def _work():
+        def _sync_grep():
             if not query:
                 raise ValueError("Search query cannot be empty")
             base = resolve_workspace_path(workspace, path)
             regex = re.compile(query, re.IGNORECASE)
             matches: list[str] = []
-            files = [base] if base.is_file() else sorted(base.rglob("*"))
-            for fp in files:
-                if not fp.is_file() or is_secret_path(fp):
-                    continue
-                rel = fp.relative_to(workspace)
-                if any(part in (".git", ".venv", "__pycache__", "node_modules", ".cache", "models") for part in rel.parts):
-                    continue
+            for fp in _walk_workspace(base, include_dirs=False):
                 try:
+                    if fp.stat().st_size > _MAX_GREP_FILE_BYTES:
+                        continue
                     text = fp.read_text(encoding="utf-8", errors="ignore")
                 except Exception:
                     continue
+                rel_posix = fp.relative_to(workspace).as_posix()
                 for idx, line in enumerate(text.splitlines(), 1):
                     if regex.search(line):
-                        matches.append(f"{rel.as_posix()}:{idx}: {line.strip()[:200]}")
+                        matches.append(f"{rel_posix}:{idx}: {line.strip()[:200]}")
                         if len(matches) >= 60:
                             return {"matches": matches, "truncated": True}
             return {"matches": matches, "truncated": False}
 
-        await _run_with_events(params, "grep_search", f"Searching for {query}", "دارم توی کد جستجو می‌کنم.", _work)
+        await _run_with_events(
+            params,
+            "grep_search",
+            f"Searching for {query}",
+            None,
+            lambda: asyncio.to_thread(_sync_grep),
+        )
 
     async def _web_fetch_handler(params: FunctionCallParams) -> None:
         url = str(params.arguments.get("url") or "").strip()
@@ -464,16 +532,22 @@ async def build_harness_tools(
             title = str(params.arguments.get("title") or "Note")
             content = str(params.arguments.get("content") or "")
 
-            async def _work():
+            def _sync_remember():
                 entry = store.append_note(title, content)
                 return {"ok": True, "saved": entry}
 
-            await _run_with_events(params, "remember_note", f"Saving memory: {title}", None, _work)
+            await _run_with_events(
+                params,
+                "remember_note",
+                f"Saving memory: {title}",
+                None,
+                lambda: asyncio.to_thread(_sync_remember),
+            )
 
         async def _recall_memory_handler(params: FunctionCallParams) -> None:
             query = str(params.arguments.get("query") or "").strip().lower()
 
-            async def _work():
+            def _sync_recall():
                 mem = store.read_memory()
                 if not query:
                     return mem
@@ -485,7 +559,13 @@ async def build_harness_tools(
                     "matching_notes": "\n".join(notes_lines[:50]) or mem["notes"][:2000],
                 }
 
-            await _run_with_events(params, "recall_memory", "Recalling saved memory", None, _work)
+            await _run_with_events(
+                params,
+                "recall_memory",
+                "Recalling saved memory",
+                None,
+                lambda: asyncio.to_thread(_sync_recall),
+            )
 
         tools.extend(
             [
