@@ -1,19 +1,15 @@
-"""Custom Pipecat STTService backed by abr-ai/niagara-84m-batch.en via isolated worker."""
+"""Custom Pipecat STTService backed by abr-ai/niagara-84m-batch.en in-process on GPU/CPU."""
 
 from __future__ import annotations
 
 import asyncio
-import atexit
-import base64
-import json
-import os
-import subprocess
-import sys
 import threading
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import torch
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame, TranscriptionFrame
 from pipecat.services.settings import STTSettings
@@ -21,7 +17,6 @@ from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
 
-from persian_voice.env_setup import find_project_root, setup_local_env
 from persian_voice.services.shenava_stt import ShenavaSTTService
 
 NIAGARA_SAMPLE_RATE = 16000
@@ -34,8 +29,17 @@ _REQUIRED_ARTIFACTS = (
     "sentencepiece_1024.model",
     "tokenization.py",
     "tokenizer_config.json",
-    "niagara-84m-batch.en-cpu.pt2",
 )
+
+
+def _resolve_asr_device(device: str) -> str:
+    req = (device or "auto").strip().lower()
+    if req == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    if req == "cuda" and not torch.cuda.is_available():
+        logger.warning("ASR_DEVICE=cuda requested but CUDA unavailable; using CPU.")
+        return "cpu"
+    return req
 
 
 def _resample_linear_1d(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -47,35 +51,16 @@ def _resample_linear_1d(samples: np.ndarray, src_rate: int, dst_rate: int) -> np
     return np.interp(x_new, x_old, samples).astype(np.float32)
 
 
-def _find_worker_python(model_dir: Path) -> Path:
-    candidates: list[Path] = []
-    for base in (find_project_root(), *model_dir.resolve().parents):
-        cand = base / ".cache" / "niagara-venv" / "bin" / "python"
-        if cand.exists():
-            return cand
-        candidates.append(cand)
-    return Path(sys.executable)
-
-
+@dataclass
 class NiagaraASRBundle:
-    """Thread-safe client to a persistent Niagara-84M worker running in `.cache/niagara-venv`."""
+    """Thread-safe in-process Niagara-84M-batch.en bundle with pre-warmed CUDA/CPU .pt2 graph."""
 
-    def __init__(
-        self,
-        *,
-        model_dir: Path,
-        device: str = "cpu",
-        python_bin: Path | None = None,
-    ):
-        self.model_dir = Path(model_dir).resolve()
-        self.requested_device = (device or "cpu").strip().lower()
-        self.python_bin = python_bin or _find_worker_python(self.model_dir)
-        self.worker_script = Path(__file__).resolve().with_name("niagara_worker.py")
-        self.lock = threading.Lock()
-        self._proc: subprocess.Popen[str] | None = None
-        self.device = "cpu"
-        self._start_worker()
-        atexit.register(self.close)
+    model_dir: Path
+    feature_extractor: object
+    model: object
+    tokenizer: object
+    device: str
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
     def from_dir(cls, model_dir: Path | str, *, device: str = "auto") -> "NiagaraASRBundle":
@@ -86,103 +71,73 @@ class NiagaraASRBundle:
                 f"Missing Niagara ASR artifacts in {path}: {missing}. "
                 "Run `uv run python scripts/download_models.py` first."
             )
-        worker_dev = "cpu" if (device or "auto").strip().lower() in ("auto", "cpu") else device
-        return cls(model_dir=path, device=worker_dev)
 
-    def _build_worker_env(self) -> dict[str, str]:
-        root = find_project_root()
-        setup_local_env(root, load_dotenv_file=False)
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        env["HF_HUB_OFFLINE"] = "1"
-        env["TRANSFORMERS_OFFLINE"] = "1"
-        return env
+        resolved_device = _resolve_asr_device(device)
+        expected_pt2 = path / f"niagara-84m-batch.en-{resolved_device}.pt2"
+        if not expected_pt2.exists():
+            cpu_pt2 = path / "niagara-84m-batch.en-cpu.pt2"
+            if resolved_device == "cuda" and cpu_pt2.exists():
+                logger.warning(f"Missing {expected_pt2.name}; falling back to CPU Niagara graph.")
+                resolved_device = "cpu"
+            else:
+                raise FileNotFoundError(
+                    f"Missing Niagara exported graph: {expected_pt2}. "
+                    "Run `uv run python scripts/download_models.py` first."
+                )
 
-    def _start_worker(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            return
+        from transformers import AutoFeatureExtractor, AutoModel, AutoTokenizer
 
         logger.info(
-            f"Starting Niagara ASR worker ({self.python_bin} -> {self.model_dir}, device={self.requested_device})"
+            f"Loading Niagara-84M-batch.en from {path} (device={resolved_device}, torch={torch.__version__})"
         )
-        proc = subprocess.Popen(
-            [
-                str(self.python_bin),
-                "-u",
-                str(self.worker_script),
-                str(self.model_dir),
-                self.requested_device,
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            env=self._build_worker_env(),
+        feature_extractor = AutoFeatureExtractor.from_pretrained(
+            str(path), trust_remote_code=True, local_files_only=True
         )
-        self._proc = proc
-        assert proc.stdout is not None
-        ready_line = proc.stdout.readline().strip()
-        if not ready_line:
-            stderr_tail = (proc.stderr.read() if proc.stderr else "").strip()
-            self.close()
-            raise RuntimeError(
-                f"Niagara worker exited before reporting ready. stderr: {stderr_tail}"
+        model = AutoModel.from_pretrained(
+            str(path), trust_remote_code=True, local_files_only=True
+        )
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(path), trust_remote_code=True, local_files_only=True
+        )
+
+        bundle = cls(
+            model_dir=path,
+            feature_extractor=feature_extractor,
+            model=model,
+            tokenizer=tokenizer,
+            device=resolved_device,
+        )
+        bundle._move_and_warm(resolved_device)
+        return bundle
+
+    def _move_and_warm(self, target_device: str) -> None:
+        self.model.to(target_device)
+        self.feature_extractor.to(target_device)
+        try:
+            self._run_forward(np.zeros(4000, dtype=np.float32))
+            self.device = target_device
+        except Exception as exc:
+            cpu_pt2 = self.model_dir / "niagara-84m-batch.en-cpu.pt2"
+            if target_device == "cuda" and cpu_pt2.exists():
+                logger.warning(
+                    f"Niagara CUDA graph warmup failed ({exc}); falling back to CPU graph."
+                )
+                self.model.to("cpu")
+                self.feature_extractor.to("cpu")
+                self._run_forward(np.zeros(4000, dtype=np.float32))
+                self.device = "cpu"
+            else:
+                raise
+
+    def _run_forward(self, audio_16k: np.ndarray) -> str:
+        with torch.inference_mode():
+            inputs = self.feature_extractor(audio_16k, sampling_rate=NIAGARA_SAMPLE_RATE)
+            outputs = self.model(**inputs)
+            decoded = self.tokenizer.decode_from_logits(
+                outputs.logits, outputs.attention_mask
             )
-        try:
-            info = json.loads(ready_line)
-        except json.JSONDecodeError as exc:
-            stderr_tail = (proc.stderr.read() if proc.stderr else "").strip()
-            self.close()
-            raise RuntimeError(
-                f"Invalid Niagara worker handshake {ready_line!r}: {stderr_tail}"
-            ) from exc
-
-        if not info.get("ready"):
-            err = info.get("error") or "unknown startup error"
-            self.close()
-            raise RuntimeError(f"Niagara worker failed to initialize: {err}")
-
-        self.device = str(info.get("device") or self.requested_device)
-        logger.info(
-            f"Niagara ASR worker ready (device={self.device}, torch={info.get('torch_version')})"
-        )
-
-    def close(self) -> None:
-        """Terminate the persistent Niagara worker subprocess."""
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
-
-    def _send_request(self, pcm_b64: str) -> str:
-        proc = self._proc
-        if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
-            raise RuntimeError("Niagara worker is not running")
-        payload = json.dumps({"pcm_b64": pcm_b64, "sample_rate": NIAGARA_SAMPLE_RATE})
-        proc.stdin.write(payload + "\n")
-        proc.stdin.flush()
-        resp_line = proc.stdout.readline().strip()
-        if not resp_line:
-            stderr_tail = (proc.stderr.read() if proc.stderr else "").strip()
-            raise RuntimeError(f"Niagara worker closed stdout unexpectedly: {stderr_tail}")
-        resp = json.loads(resp_line)
-        if "error" in resp:
-            raise RuntimeError(str(resp["error"]))
-        return str(resp.get("text") or "").strip()
+            text = decoded[0] if decoded else ""
+            return str(text).strip()
 
     def transcribe(self, samples: np.ndarray, sample_rate: int = NIAGARA_SAMPLE_RATE) -> str:
         """Transcribe a mono float32 waveform into lowercase English text."""
@@ -191,18 +146,12 @@ class NiagaraASRBundle:
             return ""
         if sample_rate != NIAGARA_SAMPLE_RATE:
             arr = _resample_linear_1d(arr, sample_rate, NIAGARA_SAMPLE_RATE)
-        pcm_b64 = base64.b64encode(np.ascontiguousarray(arr, dtype="<f4").tobytes()).decode("ascii")
-
         with self.lock:
-            try:
-                if self._proc is None or self._proc.poll() is not None:
-                    self._start_worker()
-                return self._send_request(pcm_b64)
-            except Exception as first_exc:
-                logger.warning(f"Niagara worker request failed ({first_exc}); restarting once.")
-                self.close()
-                self._start_worker()
-                return self._send_request(pcm_b64)
+            return self._run_forward(arr)
+
+    def close(self) -> None:
+        """No-op cleanup hook for API compatibility."""
+        return None
 
 
 class NiagaraSTTService(SegmentedSTTService):
@@ -220,6 +169,7 @@ class NiagaraSTTService(SegmentedSTTService):
         super().__init__(
             sample_rate=sample_rate,
             settings=STTSettings(model="niagara-84m-batch.en", language="en"),
+            ttfs_p99_latency=kwargs.pop("ttfs_p99_latency", 0.15),
             **kwargs,
         )
         self._model_dir = Path(model_dir)

@@ -29,6 +29,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--capture=sys"
 
+[tool.uv]
+override-dependencies = ["torch>=2.14.0,<2.16"]
+
 [tool.uv.sources]
 ava-tts = { url = "https://huggingface.co/xmanii/Ava-82M/resolve/main/ava_tts-0.2.0-py3-none-any.whl" }
 

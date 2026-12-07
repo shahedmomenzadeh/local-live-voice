@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -185,43 +184,6 @@ def prewarm_persian_g2p_tiny() -> None:
         print(f"  [OK] {PERSIAN_G2P_TINY_REPO}@{label}")
 
 
-def setup_niagara_runtime(root: Path) -> Path:
-    """Ensure isolated ./.cache/niagara-venv has PyTorch>=2.14 (CPU) + transformers for Niagara ASR."""
-    venv_dir = root / ".cache" / "niagara-venv"
-    py_bin = venv_dir / "bin" / "python"
-    if not py_bin.exists():
-        print(f"Creating isolated Niagara venv at {venv_dir} ...")
-        subprocess.run(["uv", "venv", "--python", "3.12", str(venv_dir)], check=True)
-    print(f"Installing Niagara runtime dependencies into {venv_dir} ...")
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(py_bin),
-            "--index-url",
-            "https://download.pytorch.org/whl/cpu",
-            "torch>=2.14.0,<2.16",
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "--python",
-            str(py_bin),
-            "transformers",
-            "sentencepiece",
-            "numpy",
-        ],
-        check=True,
-    )
-    return py_bin
-
-
 def download_niagara_asr(root: Path) -> Path:
     """Download abr-ai/niagara-84m-batch.en into ./models/asr/niagara-84m-batch.en/."""
     target_dir = root / "models" / "asr" / "niagara-84m-batch.en"
@@ -268,7 +230,6 @@ def main() -> None:
     root = setup_local_env(PROJECT_ROOT)
     download_asr_model(root)
     download_niagara_asr(root)
-    setup_niagara_runtime(root)
     prewarm_ava_tts()
     download_tiny_ava(root)
     download_tiny_voca_persian(root)

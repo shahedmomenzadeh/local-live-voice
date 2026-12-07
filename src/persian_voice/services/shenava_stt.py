@@ -36,6 +36,7 @@ class ShenavaSTTService(SegmentedSTTService):
         super().__init__(
             sample_rate=sample_rate,
             settings=STTSettings(model="shenava-rizeh-v1.6", language="fa"),
+            ttfs_p99_latency=kwargs.pop("ttfs_p99_latency", 0.25),
             **kwargs,
         )
         self._model_dir = Path(model_dir)
