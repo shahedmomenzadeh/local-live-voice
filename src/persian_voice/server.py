@@ -1,4 +1,4 @@
-"""FastAPI server serving the modern Live Orb UI and SmallWebRTC signaling routes."""
+"""FastAPI server serving the modern Live Orb UI, TTS picker API, and WebRTC signaling."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
@@ -18,12 +18,20 @@ from pipecat.transports.smallwebrtc.request_handler import (
     SmallWebRTCRequest,
     SmallWebRTCRequestHandler,
 )
+from pydantic import BaseModel
+
+from persian_voice.services.tts_engines import get_tts_registry
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
 
+class TTSSelectRequest(BaseModel):
+    model: str
+    voice: str
+
+
 def create_app() -> FastAPI:
-    """Build the FastAPI app for the Live Orb UI and SmallWebRTC signaling."""
+    """Build the FastAPI app for the Live Orb UI, TTS picker API, and SmallWebRTC signaling."""
     handler = SmallWebRTCRequestHandler(
         ice_servers=[IceServer(urls="stun:stun.l.google.com:19302")]
     )
@@ -52,6 +60,34 @@ def create_app() -> FastAPI:
     @app.get("/client/", include_in_schema=False)
     async def index():
         return FileResponse(WEB_DIR / "index.html")
+
+    @app.get("/api/tts/models")
+    async def list_tts_models():
+        return get_tts_registry().serialize_catalog()
+
+    @app.post("/api/tts/select")
+    async def select_tts_voice(payload: TTSSelectRequest):
+        registry = get_tts_registry()
+        try:
+            model_id, voice_id = registry.select(payload.model, payload.voice)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"active_model": model_id, "active_voice": voice_id}
+
+    @app.get("/api/tts/sample")
+    async def get_tts_sample(
+        model: str = Query(..., description="TTS model identifier"),
+        voice: str = Query(..., description="Voice identifier within the model"),
+    ):
+        registry = get_tts_registry()
+        try:
+            wav_path = await asyncio.to_thread(registry.get_or_create_sample_wav, model, voice)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception(f"Sample generation failed for {model}/{voice}: {exc}")
+            raise HTTPException(status_code=500, detail=f"Sample synthesis error: {exc}") from exc
+        return FileResponse(wav_path, media_type="audio/wav")
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest):

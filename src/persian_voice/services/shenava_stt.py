@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import threading
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import sherpa_onnx
 import soundfile as sf
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame, TranscriptionFrame
+from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
@@ -31,7 +33,11 @@ class ShenavaSTTService(SegmentedSTTService):
         recognizer: sherpa_onnx.OfflineRecognizer | None = None,
         **kwargs,
     ):
-        super().__init__(sample_rate=sample_rate, **kwargs)
+        super().__init__(
+            sample_rate=sample_rate,
+            settings=STTSettings(model="shenava-rizeh-v1.6", language="fa"),
+            **kwargs,
+        )
         self._model_dir = Path(model_dir)
         self._target_sample_rate = sample_rate
 
@@ -132,3 +138,24 @@ class ShenavaSTTService(SegmentedSTTService):
                 language=Language.FA,
                 finalized=True,
             )
+
+
+_SHARED_RECOGNIZER: sherpa_onnx.OfflineRecognizer | None = None
+_RECOGNIZER_LOCK = threading.Lock()
+
+
+def get_shared_recognizer(config) -> sherpa_onnx.OfflineRecognizer:
+    """Load the Shenava-Rizeh sherpa-onnx recognizer once and reuse across sessions."""
+    global _SHARED_RECOGNIZER
+    if _SHARED_RECOGNIZER is None:
+        with _RECOGNIZER_LOCK:
+            if _SHARED_RECOGNIZER is None:
+                stt = ShenavaSTTService(
+                    model_dir=config.asr_model_dir,
+                    sample_rate=config.asr_sample_rate,
+                    num_threads=config.asr_num_threads,
+                    decoding_method=config.asr_decoding_method,
+                    max_active_paths=config.asr_max_active_paths,
+                )
+                _SHARED_RECOGNIZER = stt._recognizer
+    return _SHARED_RECOGNIZER

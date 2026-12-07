@@ -7,10 +7,6 @@ from persian_voice.env_setup import setup_local_env
 # Must execute before importing torch, transformers, huggingface_hub, ava_tts, or pipecat.
 setup_local_env()
 
-import os  # noqa: E402
-from pathlib import Path  # noqa: E402
-
-import sherpa_onnx  # noqa: E402
 import uvicorn  # noqa: E402
 from ava_tts import Ava  # noqa: E402
 from loguru import logger  # noqa: E402
@@ -26,6 +22,7 @@ from pipecat.processors.aggregators.llm_response_universal import (  # noqa: E40
 )
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments  # noqa: E402
 from pipecat.services.openai.llm import OpenAILLMService  # noqa: E402
+from pipecat.services.tts_service import TTSService  # noqa: E402
 from pipecat.transports.base_transport import BaseTransport, TransportParams  # noqa: E402
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport  # noqa: E402
 from pipecat.turns.user_start import (  # noqa: E402
@@ -40,43 +37,24 @@ from persian_voice.processors.persian_sanitizer import (  # noqa: E402
     ContextTrimProcessor,
     PersianSanitizerProcessor,
 )
-from persian_voice.services.ava_tts_service import AvaTTSService  # noqa: E402
-from persian_voice.services.shenava_stt import ShenavaSTTService  # noqa: E402
-
-_SHARED_RECOGNIZER: sherpa_onnx.OfflineRecognizer | None = None
-_SHARED_AVA_MODEL: Ava | None = None
-
-
-def get_shared_recognizer(config: PipelineConfig) -> sherpa_onnx.OfflineRecognizer:
-    """Load the Shenava-Rizeh sherpa-onnx recognizer once and reuse across sessions."""
-    global _SHARED_RECOGNIZER
-    if _SHARED_RECOGNIZER is None:
-        stt = ShenavaSTTService(
-            model_dir=config.asr_model_dir,
-            sample_rate=config.asr_sample_rate,
-            num_threads=config.asr_num_threads,
-            decoding_method=config.asr_decoding_method,
-            max_active_paths=config.asr_max_active_paths,
-        )
-        _SHARED_RECOGNIZER = stt._recognizer
-    return _SHARED_RECOGNIZER
+from persian_voice.services.multi_tts_service import MultiModelTTSService  # noqa: E402
+from persian_voice.services.shenava_stt import (  # noqa: E402
+    ShenavaSTTService,
+    get_shared_recognizer,
+)
+from persian_voice.services.tts_engines import (  # noqa: E402
+    Ava82MEngine,
+    get_tts_registry,
+    validate_model_voice,
+)
 
 
 def get_shared_ava_model(config: PipelineConfig) -> Ava:
-    """Load Ava-82M once and reuse the model instance across all utterances and sessions."""
-    global _SHARED_AVA_MODEL
-    if _SHARED_AVA_MODEL is None:
-        cache_dir = Path(os.environ["AVA_CACHE_DIR"])
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(
-            f"Preloading singleton Ava-82M ({config.tts_model_id}, device={config.tts_device})"
-        )
-        _SHARED_AVA_MODEL = Ava.from_pretrained(
-            config.tts_model_id,
-            device=config.tts_device,
-            cache_dir=cache_dir,
-        )
-    return _SHARED_AVA_MODEL
+    """Return the shared Ava-82M model instance from the singleton registry."""
+    registry = get_tts_registry(config)
+    engine = registry._engines["ava-82m"]
+    assert isinstance(engine, Ava82MEngine)
+    return engine._ensure_loaded()
 
 
 def build_transport_params(config: PipelineConfig) -> TransportParams:
@@ -114,7 +92,9 @@ def create_pipeline_task(
     config: PipelineConfig,
     *,
     stt: ShenavaSTTService | None = None,
-    tts: AvaTTSService | None = None,
+    tts: TTSService | None = None,
+    tts_model: str | None = None,
+    tts_voice: str | None = None,
 ) -> PipelineTask:
     """Assemble the Persian voice PipelineTask on top of a Pipecat transport."""
     stt_service = stt or ShenavaSTTService(
@@ -126,13 +106,21 @@ def create_pipeline_task(
         recognizer=get_shared_recognizer(config),
     )
 
-    tts_service = tts or AvaTTSService(
-        model_id=config.tts_model_id,
-        device=config.tts_device,
-        sample_rate=config.tts_sample_rate,
-        chunk_ms=config.tts_chunk_ms,
-        ava_model=get_shared_ava_model(config),
-    )
+    if tts is not None:
+        tts_service = tts
+    else:
+        registry = get_tts_registry(config)
+        if tts_model and tts_voice:
+            try:
+                validate_model_voice(tts_model, tts_voice)
+                registry.select(tts_model, tts_voice)
+            except KeyError:
+                pass
+        tts_service = MultiModelTTSService(
+            registry=registry,
+            sample_rate=config.tts_sample_rate,
+            chunk_ms=config.tts_chunk_ms,
+        )
 
     llm_service = create_llm_service(config)
 
@@ -205,11 +193,17 @@ async def bot(runner_args: RunnerArguments) -> None:
         )
 
     config = PipelineConfig.from_env()
+    body = runner_args.body if isinstance(runner_args.body, dict) else {}
     transport = SmallWebRTCTransport(
         webrtc_connection=runner_args.webrtc_connection,
         params=build_transport_params(config),
     )
-    task = create_pipeline_task(transport, config)
+    task = create_pipeline_task(
+        transport,
+        config,
+        tts_model=body.get("tts_model"),
+        tts_voice=body.get("tts_voice"),
+    )
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _connection):
@@ -225,12 +219,12 @@ async def bot(runner_args: RunnerArguments) -> None:
 
 
 def main() -> None:
-    """Preload local ASR/TTS models once and serve the Live Orb WebRTC UI."""
+    """Preload local ASR/active TTS models once and serve the Live Orb WebRTC UI."""
     from persian_voice.server import create_app
 
     config = PipelineConfig.from_env()
     get_shared_recognizer(config)
-    get_shared_ava_model(config)
+    get_tts_registry(config).preload()
 
     logger.info(f"Persian Live Voice UI ready -> http://{config.host}:{config.port}/")
     uvicorn.run(create_app(), host=config.host, port=config.port)

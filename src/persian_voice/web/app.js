@@ -1,4 +1,5 @@
 const RTVI_VERSION = "2.4.0";
+const STORAGE_KEY = "persian_voice_selection_v1";
 
 const STATE_LABELS = {
   idle: "Ready",
@@ -118,7 +119,6 @@ class OrbRenderer {
         ? baseR * 0.012
         : baseR * (0.025 + this.energy * 0.085);
 
-    // Outer halo ring
     const halo = ctx.createRadialGradient(cx, cy, baseR * 0.65, cx, cy, baseR * 1.42);
     const haloAlpha = this.state === "muted" ? 0.14 : 0.28 + this.energy * 0.36;
     halo.addColorStop(0, `rgba(56, 189, 248, ${haloAlpha})`);
@@ -129,7 +129,6 @@ class OrbRenderer {
     ctx.arc(cx, cy, baseR * 1.42, 0, Math.PI * 2);
     ctx.fill();
 
-    // Organic liquid contour path
     const points = 72;
     ctx.save();
     ctx.beginPath();
@@ -146,7 +145,6 @@ class OrbRenderer {
     }
     ctx.closePath();
 
-    // Deep sapphire base sphere
     const baseGrad = ctx.createRadialGradient(
       cx - baseR * 0.25,
       cy - baseR * 0.28,
@@ -168,7 +166,6 @@ class OrbRenderer {
     ctx.fillStyle = baseGrad;
     ctx.fill();
 
-    // Clip interior for swirling liquid plasma layers
     ctx.clip();
 
     const swirlScale = 0.35 + this.energy * 0.45;
@@ -204,7 +201,6 @@ class OrbRenderer {
       ctx.fill();
     }
 
-    // Specular glass highlight
     ctx.globalCompositeOperation = "source-over";
     const highlight = ctx.createRadialGradient(
       cx - baseR * 0.34,
@@ -224,7 +220,6 @@ class OrbRenderer {
 
     ctx.restore();
 
-    // Subtle luminous rim
     ctx.save();
     ctx.strokeStyle =
       this.state === "muted"
@@ -256,6 +251,17 @@ class VoiceClient {
     this.textForm = document.getElementById("textForm");
     this.textInput = document.getElementById("textInput");
     this.sendBtn = document.getElementById("sendBtn");
+
+    this.voiceBtn = document.getElementById("voiceBtn");
+    this.voiceBtnLabel = document.getElementById("voiceBtnLabel");
+    this.voiceModal = document.getElementById("voiceModal");
+    this.voiceBackdrop = document.getElementById("voiceBackdrop");
+    this.closeVoiceBtn = document.getElementById("closeVoiceBtn");
+    this.modelTabs = document.getElementById("modelTabs");
+    this.modelSubtitle = document.getElementById("modelSubtitle");
+    this.voiceGrid = document.getElementById("voiceGrid");
+    this.sampleAudio = document.getElementById("sampleAudio");
+
     this.logBtn = document.getElementById("logBtn");
     this.connectBtn = document.getElementById("connectBtn");
     this.muteBtn = document.getElementById("muteBtn");
@@ -286,8 +292,16 @@ class VoiceClient {
     this.lastUserInputText = "";
     this.lastUserInputAt = 0;
 
+    this.catalog = [];
+    this.activeModelId = "ava-82m";
+    this.activeVoiceId = "ava";
+    this.viewedModelId = "ava-82m";
+    this.loadingSampleKey = null;
+    this.playingSampleKey = null;
+
     this._bindEvents();
     this._setUiState("idle");
+    this._loadTtsCatalog();
   }
 
   _bindEvents() {
@@ -300,16 +314,248 @@ class VoiceClient {
       this.sendText();
     });
 
+    this.voiceBtn.addEventListener("click", () => this.toggleVoiceModal());
+    this.closeVoiceBtn.addEventListener("click", () => this.toggleVoiceModal(false));
+    this.voiceBackdrop.addEventListener("click", () => this.toggleVoiceModal(false));
+
+    this.sampleAudio.addEventListener("ended", () => {
+      this.playingSampleKey = null;
+      this.loadingSampleKey = null;
+      this._renderVoiceGrid();
+    });
+    this.sampleAudio.addEventListener("error", () => {
+      this.playingSampleKey = null;
+      this.loadingSampleKey = null;
+      this._renderVoiceGrid();
+    });
+
     this.logBtn.addEventListener("click", () => this.toggleLogDrawer());
     this.closeLogBtn.addEventListener("click", () => this.toggleLogDrawer(false));
     this.clearLogBtn.addEventListener("click", () => {
       this.logEntries.innerHTML = "";
     });
+
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && this.logDrawer.classList.contains("is-open")) {
-        this.toggleLogDrawer(false);
+      if (e.key === "Escape") {
+        if (!this.voiceModal.hidden) this.toggleVoiceModal(false);
+        if (this.logDrawer.classList.contains("is-open")) this.toggleLogDrawer(false);
       }
     });
+  }
+
+  async _loadTtsCatalog() {
+    try {
+      const resp = await fetch("/api/tts/models");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      this.catalog = data.models || [];
+      this.activeModelId = data.active_model || "ava-82m";
+      this.activeVoiceId = data.active_voice || "ava";
+
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        if (saved && saved.model && saved.voice && this._findVoice(saved.model, saved.voice)) {
+          this.activeModelId = saved.model;
+          this.activeVoiceId = saved.voice;
+          await fetch("/api/tts/select", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: saved.model, voice: saved.voice }),
+          });
+        }
+      } catch {
+        // Ignore invalid localStorage
+      }
+
+      this.viewedModelId = this.activeModelId;
+      this._updateVoiceButtonLabel();
+      this._renderModelTabs();
+      this._renderVoiceGrid();
+    } catch (err) {
+      console.warn("Failed to load TTS catalog:", err);
+    }
+  }
+
+  _findModel(modelId) {
+    return this.catalog.find((m) => m.id === modelId) || null;
+  }
+
+  _findVoice(modelId, voiceId) {
+    const model = this._findModel(modelId);
+    if (!model) return null;
+    return model.voices.find((v) => v.id === voiceId) || null;
+  }
+
+  _updateVoiceButtonLabel() {
+    const voice = this._findVoice(this.activeModelId, this.activeVoiceId);
+    this.voiceBtnLabel.textContent = voice ? voice.name : "Voice";
+  }
+
+  toggleVoiceModal(forceOpen) {
+    const willOpen = typeof forceOpen === "boolean" ? forceOpen : this.voiceModal.hidden;
+    this.voiceModal.hidden = !willOpen;
+    this.voiceBackdrop.hidden = !willOpen;
+    this.voiceBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      this.viewedModelId = this.activeModelId;
+      this._renderModelTabs();
+      this._renderVoiceGrid();
+    } else {
+      this._stopSampleAudio();
+    }
+  }
+
+  _renderModelTabs() {
+    this.modelTabs.innerHTML = "";
+    for (const model of this.catalog) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      const isActive = model.id === this.viewedModelId;
+      btn.className = `model-tab${isActive ? " is-active" : ""}`;
+      btn.setAttribute("aria-selected", String(isActive));
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "model-tab-name";
+      nameEl.textContent = model.short_name;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "model-tab-meta";
+      metaEl.textContent = model.params_label;
+
+      btn.append(nameEl, metaEl);
+      btn.addEventListener("click", () => {
+        this.viewedModelId = model.id;
+        this._renderModelTabs();
+        this._renderVoiceGrid();
+      });
+      this.modelTabs.appendChild(btn);
+    }
+
+    const viewed = this._findModel(this.viewedModelId);
+    if (viewed) {
+      this.modelSubtitle.textContent = viewed.description;
+    }
+  }
+
+  _renderVoiceGrid() {
+    const model = this._findModel(this.viewedModelId);
+    this.voiceGrid.innerHTML = "";
+    if (!model) return;
+
+    for (const voice of model.voices) {
+      const key = `${model.id}::${voice.id}`;
+      const isSelected = model.id === this.activeModelId && voice.id === this.activeVoiceId;
+      const isLoading = this.loadingSampleKey === key;
+      const isPlaying = this.playingSampleKey === key;
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.role = "listitem";
+      card.className = `voice-card${isSelected ? " is-selected" : ""}${isPlaying ? " is-playing" : ""}`;
+      card.style.setProperty("--voice-accent", voice.accent_color || "#38bdf8");
+
+      const swatch = document.createElement("span");
+      swatch.className = "voice-orb-swatch";
+      swatch.setAttribute("aria-hidden", "true");
+
+      const info = document.createElement("div");
+      info.className = "voice-info";
+
+      const titleRow = document.createElement("div");
+      titleRow.className = "voice-title-row";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "voice-name";
+      nameEl.textContent = voice.name;
+
+      const genderPill = document.createElement("span");
+      genderPill.className = `voice-pill voice-pill--${voice.gender.toLowerCase()}`;
+      genderPill.textContent = voice.gender;
+
+      const langPill = document.createElement("span");
+      langPill.className = "voice-pill";
+      langPill.textContent = voice.language;
+
+      titleRow.append(nameEl, genderPill, langPill);
+
+      const descEl = document.createElement("div");
+      descEl.className = "voice-desc";
+      descEl.textContent = voice.description;
+
+      info.append(titleRow, descEl);
+
+      const statusIcon = document.createElement("span");
+      statusIcon.className = "voice-status-icon";
+      if (isLoading) {
+        statusIcon.innerHTML = '<span class="sample-spinner" aria-label="Loading sample"></span>';
+      } else if (isPlaying) {
+        statusIcon.innerHTML =
+          '<span class="eq-bars" aria-label="Playing sample"><span></span><span></span><span></span></span>';
+      } else if (isSelected) {
+        statusIcon.innerHTML =
+          '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+      }
+
+      card.append(swatch, info, statusIcon);
+      card.addEventListener("click", () => this._selectAndPreviewVoice(model, voice));
+      this.voiceGrid.appendChild(card);
+    }
+  }
+
+  _stopSampleAudio() {
+    this.sampleAudio.pause();
+    this.sampleAudio.currentTime = 0;
+    this.playingSampleKey = null;
+    this.loadingSampleKey = null;
+  }
+
+  async _selectAndPreviewVoice(model, voice) {
+    const key = `${model.id}::${voice.id}`;
+    this._stopSampleAudio();
+    this.loadingSampleKey = key;
+    this.activeModelId = model.id;
+    this.activeVoiceId = voice.id;
+    this._updateVoiceButtonLabel();
+    this._renderVoiceGrid();
+
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ model: model.id, voice: voice.id })
+      );
+    } catch {
+      // ignore storage errors
+    }
+
+    // Activate on server (updates both live sessions and future connections)
+    fetch("/api/tts/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: model.id, voice: voice.id }),
+    })
+      .then((res) => {
+        if (res.ok) {
+          this.addLog("system", `Voice set to ${model.short_name} · ${voice.name} (${voice.gender})`);
+        }
+      })
+      .catch(() => {});
+
+    // Play voice sample
+    try {
+      this.sampleAudio.src = voice.sample_url;
+      await this.sampleAudio.play();
+      if (this.loadingSampleKey === key) {
+        this.loadingSampleKey = null;
+        this.playingSampleKey = key;
+        this._renderVoiceGrid();
+      }
+    } catch (err) {
+      this.loadingSampleKey = null;
+      this.playingSampleKey = null;
+      this._renderVoiceGrid();
+      this.addLog("error", `Sample playback failed: ${err.message || err}`);
+    }
   }
 
   _setUiState(state) {
@@ -378,6 +624,7 @@ class VoiceClient {
 
   async connect() {
     if (this.connected || this.pc) return;
+    this._stopSampleAudio();
     this.connectBtn.disabled = true;
     this._setUiState("connecting");
     this.addLog("system", "Connecting to Persian Live Voice…");
@@ -467,6 +714,10 @@ class VoiceClient {
         body: JSON.stringify({
           sdp: offer.sdp,
           type: offer.type,
+          request_data: {
+            tts_model: this.activeModelId,
+            tts_voice: this.activeVoiceId,
+          },
         }),
       });
 

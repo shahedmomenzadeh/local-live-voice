@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download local ASR weights and pre-warm Ava-82M TTS inside project directories."""
+"""Download local ASR and all 4 Persian TTS models inside project directories."""
 
 from __future__ import annotations
 
@@ -27,38 +27,60 @@ ASR_FILES = (
     "joiner.int8.onnx",
     "tokens.txt",
 )
-TTS_REPO_ID = "xmanii/Ava-82M"
+
+TTS_AVA_REPO_ID = "xmanii/Ava-82M"
+TINY_AVA_REPO_ID = "mehdi-hf/tiny-ava"
+TINY_AVA_FILES = (
+    "onnx/tiny-ava-v2.onnx",
+    "onnx/tiny-ava-v2.json",
+    "config_v2.json",
+)
+TINY_VOCA_REPO_ID = "oddadmix/tiny-voca-persian"
+TINY_VOCA_PATTERNS = (
+    "tiny-voca-persian.pt",
+    "config.json",
+    "code/**",
+)
+GOOYA_REPO_ID = "Reza2kn/Gooya-RizehPizeh-v2-exp"
+GOOYA_PATTERNS = (
+    "gooya_tts/**",
+    "frontend/**",
+    "acoustic.safetensors",
+    "vocoder.safetensors",
+    "gooya_config.json",
+)
+PERSIAN_G2P_TINY_REPO = "mehdi-hf/persian-g2p-tiny"
+PERSIAN_G2P_TINY_REV = "3f6994c82e52628fe948102a7009d281fc9aa99d"
+
+
+def _verify_files(base_dir: Path, files: tuple[str, ...], label: str) -> None:
+    for rel in files:
+        path = base_dir / rel
+        if not path.exists() or path.stat().st_size == 0:
+            raise FileNotFoundError(f"Expected non-empty {label} artifact missing: {path}")
+        size_mb = path.stat().st_size / (1024 * 1024)
+        print(f"  [OK] {rel} ({size_mb:.2f} MiB)")
 
 
 def download_asr_model(root: Path) -> Path:
     """Download Shenava-Rizeh v1.6 int8 transducer weights into ./models/asr/."""
     target_dir = root / "models" / "asr" / "shenava-rizeh-v1.6"
     target_dir.mkdir(parents=True, exist_ok=True)
-
     print(f"Downloading {ASR_REPO_ID} -> {target_dir} ...")
     snapshot_download(
         repo_id=ASR_REPO_ID,
         local_dir=str(target_dir),
         allow_patterns=list(ASR_FILES),
     )
-
-    for filename in ASR_FILES:
-        file_path = target_dir / filename
-        if not file_path.exists() or file_path.stat().st_size == 0:
-            raise FileNotFoundError(f"Expected non-empty ASR artifact missing: {file_path}")
-        size_mb = file_path.stat().st_size / (1024 * 1024)
-        print(f"  [OK] {filename} ({size_mb:.2f} MiB)")
-
+    _verify_files(target_dir, ASR_FILES, "ASR")
     return target_dir
 
 
 def prewarm_ava_tts() -> None:
     """Download and pre-warm xmanii/Ava-82M and Homo-GE2PE inside ./.cache/huggingface."""
     cache_dir = Path(os.environ["AVA_CACHE_DIR"])
-    print(f"Pre-warming {TTS_REPO_ID} with cache_dir={cache_dir} ...")
-    ava = Ava.from_pretrained(TTS_REPO_ID, cache_dir=cache_dir)
-
-    # Trigger lazy Homo-GE2PE download/load via a short Persian synthesis.
+    print(f"Pre-warming {TTS_AVA_REPO_ID} with cache_dir={cache_dir} ...")
+    ava = Ava.from_pretrained(TTS_AVA_REPO_ID, cache_dir=cache_dir)
     gen = ava.generate("سلام")
     print(
         f"  [OK] Ava-82M ready (device={gen.device}, sample_rate={gen.sample_rate}, "
@@ -66,11 +88,95 @@ def prewarm_ava_tts() -> None:
     )
 
 
+def download_tiny_ava(root: Path) -> Path:
+    """Download mehdi-hf/tiny-ava v2 ONNX model into ./models/tts/tiny-ava/."""
+    target_dir = root / "models" / "tts" / "tiny-ava"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {TINY_AVA_REPO_ID} -> {target_dir} ...")
+    snapshot_download(
+        repo_id=TINY_AVA_REPO_ID,
+        local_dir=str(target_dir),
+        allow_patterns=list(TINY_AVA_FILES),
+    )
+    _verify_files(target_dir, TINY_AVA_FILES, "tiny-ava")
+    return target_dir
+
+
+def download_tiny_voca_persian(root: Path) -> Path:
+    """Download oddadmix/tiny-voca-persian into ./models/tts/tiny-voca-persian/."""
+    target_dir = root / "models" / "tts" / "tiny-voca-persian"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {TINY_VOCA_REPO_ID} -> {target_dir} ...")
+    snapshot_download(
+        repo_id=TINY_VOCA_REPO_ID,
+        local_dir=str(target_dir),
+        allow_patterns=list(TINY_VOCA_PATTERNS),
+    )
+    _verify_files(
+        target_dir,
+        ("tiny-voca-persian.pt", "config.json", "code/tiny_voca/infer.py"),
+        "tiny-voca-persian",
+    )
+    return target_dir
+
+
+def download_gooya_v2(root: Path) -> Path:
+    """Download Reza2kn/Gooya-RizehPizeh-v2-exp into ./models/tts/gooya-v2/."""
+    target_dir = root / "models" / "tts" / "gooya-v2"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {GOOYA_REPO_ID} -> {target_dir} ...")
+    snapshot_download(
+        repo_id=GOOYA_REPO_ID,
+        local_dir=str(target_dir),
+        allow_patterns=list(GOOYA_PATTERNS),
+    )
+    _verify_files(
+        target_dir,
+        (
+            "acoustic.safetensors",
+            "vocoder.safetensors",
+            "gooya_config.json",
+            "gooya_tts/runtime.py",
+            "frontend/model.safetensors",
+        ),
+        "gooya-v2",
+    )
+    return target_dir
+
+
+def prewarm_persian_g2p_tiny() -> None:
+    """Cache both main and pinned revisions of mehdi-hf/persian-g2p-tiny locally."""
+    for rev in (None, PERSIAN_G2P_TINY_REV):
+        label = rev or "main"
+        print(f"Caching {PERSIAN_G2P_TINY_REPO}@{label} ...")
+        snapshot_download(repo_id=PERSIAN_G2P_TINY_REPO, revision=rev)
+        print(f"  [OK] {PERSIAN_G2P_TINY_REPO}@{label}")
+
+
+def prewarm_voice_samples() -> None:
+    """Pre-generate cached 24 kHz WAV previews for all 4 TTS models and voices."""
+    from persian_voice.config import PipelineConfig
+    from persian_voice.services.tts_engines import TTS_CATALOG, get_tts_registry
+
+    config = PipelineConfig.from_env(PROJECT_ROOT)
+    registry = get_tts_registry(config)
+    for spec in TTS_CATALOG:
+        for voice in spec.voices:
+            wav_path = registry.get_or_create_sample_wav(spec.id, voice.id)
+            size_kb = wav_path.stat().st_size / 1024.0
+            print(f"  [SAMPLE OK] {spec.id}/{voice.id} -> {wav_path.name} ({size_kb:.1f} KiB)")
+
+
 def main() -> None:
     root = setup_local_env(PROJECT_ROOT)
     download_asr_model(root)
     prewarm_ava_tts()
-    print("All models downloaded and verified inside project directories.")
+    download_tiny_ava(root)
+    download_tiny_voca_persian(root)
+    download_gooya_v2(root)
+    prewarm_persian_g2p_tiny()
+    prewarm_voice_samples()
+    print("All ASR and TTS models downloaded and verified inside project directories.")
 
 
 if __name__ == "__main__":

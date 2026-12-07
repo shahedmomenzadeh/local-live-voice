@@ -59,6 +59,8 @@ class PipelineConfig:
     llm_max_tokens: int = 256
     system_prompt: str = PERSIAN_SYSTEM_PROMPT
 
+    tts_provider: str = "ava-82m"
+    tts_voice: str = "ava"
     tts_model_id: str = "xmanii/Ava-82M"
     tts_device: str = "auto"
     tts_sample_rate: int = 24000
@@ -97,6 +99,8 @@ class PipelineConfig:
             llm_enable_thinking=_env_bool("LLM_ENABLE_THINKING", False),
             llm_temperature=_env_float("LLM_TEMPERATURE", 0.7),
             llm_max_tokens=_env_int("LLM_MAX_TOKENS", 256),
+            tts_provider=os.environ.get("TTS_PROVIDER", "ava-82m"),
+            tts_voice=os.environ.get("TTS_VOICE", "ava"),
             tts_model_id=os.environ.get("TTS_MODEL_ID", "xmanii/Ava-82M"),
             tts_device=os.environ.get("TTS_DEVICE", "auto"),
             vad_stop_secs=_env_float("VAD_STOP_SECS", 0.6),

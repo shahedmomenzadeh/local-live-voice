@@ -33,6 +33,20 @@
       </form>
 
       <div class="action-row">
+        <button id="voiceBtn" type="button" class="action-btn action-btn--ghost" aria-haspopup="dialog" aria-expanded="false" aria-controls="voiceModal">
+          <span class="btn-icon">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12h2" />
+              <path d="M6 8v8" />
+              <path d="M10 5v14" />
+              <path d="M14 8v8" />
+              <path d="M18 10v4" />
+              <path d="M22 12h-2" />
+            </svg>
+          </span>
+          <span id="voiceBtnLabel" class="btn-label">Ava</span>
+        </button>
+
         <button id="logBtn" type="button" class="action-btn action-btn--ghost" aria-expanded="false" aria-controls="logDrawer">
           <span class="btn-icon">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -90,6 +104,22 @@
     </section>
   </main>
 
+  <!-- Gemini-Style Voice & Model Picker Modal -->
+  <div id="voiceBackdrop" class="modal-backdrop" hidden></div>
+  <section id="voiceModal" class="voice-modal" role="dialog" aria-modal="true" aria-labelledby="voiceModalTitle" hidden>
+    <header class="voice-modal-header">
+      <div>
+        <h2 id="voiceModalTitle">Choose a Voice</h2>
+        <p id="modelSubtitle" class="voice-modal-subtitle">Select a TTS model and click a voice to preview &amp; activate</p>
+      </div>
+      <button id="closeVoiceBtn" type="button" class="drawer-btn" aria-label="Close voice picker">✕</button>
+    </header>
+
+    <div id="modelTabs" class="model-tabs" role="tablist" aria-label="TTS Models"></div>
+
+    <div id="voiceGrid" class="voice-grid" role="list"></div>
+  </section>
+
   <aside id="logDrawer" class="log-drawer" aria-label="Conversation and System Log" aria-hidden="true">
     <header class="log-header">
       <h2>Session Log</h2>
@@ -102,6 +132,7 @@
   </aside>
 
   <audio id="remoteAudio" autoplay playsinline></audio>
+  <audio id="sampleAudio" preload="none"></audio>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>
