@@ -11,7 +11,7 @@ from persian_voice.env_setup import setup_local_env
 PERSIAN_SYSTEM_PROMPT = (
     "تو یک دستیار صوتی فارسی‌زبان، صمیمی و باهوش هستی. "
     "همیشه فقط به زبان فارسیِ محاوره‌ایِ ملایم و طبیعی صحبت کن، طوری که برای پخش صوتی زنده مناسب باشد. "
-    "پاسخ‌هایت باید خیلی کوتاه، دقیق و روان باشند (حداکثر ۱ تا ۳ جمله). "
+    "پاسخ‌هایت را روان، کامل و طبیعی بگو؛ معمولاً ۲ تا ۴ جمله کافی است، و اگر کاربر داستان یا توضیح بیشتری خواست با جزئیات و پیوسته توضیح بده. "
     "هرگز از نشانه‌های مارک‌داون مثل ستاره، هشتگ، خط تیره فهرست، بک‌تیک یا بلوک کد استفاده نکن. "
     "هرگز ایموجی، لینک یا کلمات انگلیسی غیرضروری ننویس و فقط متن آماده خواندن را برگردان."
 )
@@ -75,9 +75,14 @@ class PipelineConfig:
     port: int = 7860
 
     @classmethod
-    def from_env(cls, project_root: Path | None = None) -> "PipelineConfig":
+    def from_env(
+        cls,
+        project_root: Path | None = None,
+        *,
+        reload_dotenv: bool = True,
+    ) -> "PipelineConfig":
         """Build a PipelineConfig from environment variables and local .env."""
-        root = setup_local_env(project_root)
+        root = setup_local_env(project_root, override_dotenv=reload_dotenv)
         return cls(
             project_root=root,
             asr_model_dir=root / "models" / "asr" / "shenava-rizeh-v1.6",

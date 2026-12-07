@@ -61,6 +61,7 @@ def _resolve_isolated_path(raw_value: str | None, root: Path, default_rel: str) 
 def setup_local_env(
     project_root: Path | None = None,
     load_dotenv_file: bool = True,
+    override_dotenv: bool = False,
 ) -> Path:
     """Configure environment variables and directories for strict local isolation."""
     root = (project_root or find_project_root()).resolve()
@@ -68,7 +69,7 @@ def setup_local_env(
     if load_dotenv_file:
         dotenv_path = root / ".env"
         if dotenv_path.exists():
-            load_dotenv(dotenv_path, override=False)
+            load_dotenv(dotenv_path, override=override_dotenv)
 
     os.environ["PROJECT_ROOT"] = str(root)
     os.environ.setdefault("UV_LINK_MODE", "copy")
