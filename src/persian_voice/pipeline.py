@@ -10,6 +10,7 @@ setup_local_env()
 import uvicorn  # noqa: E402
 from ava_tts import Ava  # noqa: E402
 from loguru import logger  # noqa: E402
+from openai._streaming import ServerSentEvent, SSEDecoder  # noqa: E402
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema  # noqa: E402
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema  # noqa: E402
 from pipecat.audio.vad.silero import SileroVADAnalyzer  # noqa: E402
@@ -77,6 +78,25 @@ def build_transport_params(config: PipelineConfig) -> TransportParams:
     )
 
 
+class _TolerantSSEDecoder(SSEDecoder):
+    """Ignore empty-data SSE events (e.g., id-only keepalives or trailing blank lines)."""
+
+    def decode(self, line: str) -> ServerSentEvent | None:
+        sse = super().decode(line)
+        if sse is not None and not sse.data.strip():
+            return None
+        return sse
+
+
+class TolerantOpenAILLMService(OpenAILLMService):
+    """OpenAILLMService subclass tolerant of proxies emitting empty-data SSE frames."""
+
+    def create_client(self, *args, **kwargs):
+        client = super().create_client(*args, **kwargs)
+        client._make_sse_decoder = lambda: _TolerantSSEDecoder()
+        return client
+
+
 def create_llm_service(
     config: PipelineConfig,
     *,
@@ -130,10 +150,10 @@ def create_llm_service(
             }
         }
 
-    return OpenAILLMService(
+    return TolerantOpenAILLMService(
         api_key=api_key,
         base_url=base_url,
-        settings=OpenAILLMService.Settings(
+        settings=TolerantOpenAILLMService.Settings(
             model=model,
             temperature=temperature,
             max_tokens=max_tokens,

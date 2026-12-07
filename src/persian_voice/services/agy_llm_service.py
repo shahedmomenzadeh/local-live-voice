@@ -26,6 +26,7 @@ from pipecat.processors.aggregators.llm_context import standard_message_text
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import LLMService
+from pipecat.services.settings import LLMSettings
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -226,6 +227,19 @@ class AgyLLMService(LLMService):
         binary_path: str | None = None,
         **kwargs,
     ):
+        if "settings" not in kwargs:
+            kwargs["settings"] = LLMSettings(
+                model=(model or "").strip() or None,
+                temperature=None,
+                max_tokens=None,
+                top_p=None,
+                top_k=None,
+                frequency_penalty=None,
+                presence_penalty=None,
+                seed=None,
+                filter_incomplete_user_turns=None,
+                user_turn_completion_config=None,
+            )
         super().__init__(**kwargs)
         self._workspace_dir = str(Path(workspace_dir).resolve())
         self._system_prompt = system_prompt

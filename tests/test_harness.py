@@ -370,3 +370,24 @@ async def test_check_openai_endpoint_validation():
     res = await check_openai_endpoint("", "", "")
     assert res["ok"] is False
     assert "required" in res["error"].lower()
+
+
+def test_tolerant_sse_decoder_skips_empty_id_only_events():
+    from persian_voice.pipeline import _TolerantSSEDecoder
+
+    decoder = _TolerantSSEDecoder()
+    wire = (
+        'data: {"choices": [{"delta": {"content": "سلام"}}]}\n'
+        "id: 9\n"
+        "\n"
+        "id: 10\n"
+        "\n"
+        "event: done\n"
+        "data: [DONE]\n"
+        "id: 11\n"
+        "\n"
+    )
+    events = list(decoder.iter_bytes([wire.encode("utf-8")]))
+    assert len(events) == 2
+    assert json.loads(events[0].data)["choices"][0]["delta"]["content"] == "سلام"
+    assert events[1].data == "[DONE]"
