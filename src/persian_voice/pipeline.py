@@ -8,10 +8,10 @@ from persian_voice.env_setup import setup_local_env
 setup_local_env()
 
 import os  # noqa: E402
-import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import sherpa_onnx  # noqa: E402
+import uvicorn  # noqa: E402
 from ava_tts import Ava  # noqa: E402
 from loguru import logger  # noqa: E402
 from pipecat.audio.vad.silero import SileroVADAnalyzer  # noqa: E402
@@ -24,7 +24,6 @@ from pipecat.processors.aggregators.llm_response_universal import (  # noqa: E40
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.runner.run import main as pipecat_runner_main  # noqa: E402
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments  # noqa: E402
 from pipecat.services.openai.llm import OpenAILLMService  # noqa: E402
 from pipecat.transports.base_transport import BaseTransport, TransportParams  # noqa: E402
@@ -226,17 +225,15 @@ async def bot(runner_args: RunnerArguments) -> None:
 
 
 def main() -> None:
-    """Preload local ASR/TTS models once and start the SmallWebRTC runner."""
+    """Preload local ASR/TTS models once and serve the Live Orb WebRTC UI."""
+    from persian_voice.server import create_app
+
     config = PipelineConfig.from_env()
     get_shared_recognizer(config)
     get_shared_ava_model(config)
 
-    if len(sys.argv) == 1:
-        sys.argv.extend(
-            ["-t", "webrtc", "--host", config.host, "--port", str(config.port)]
-        )
-
-    pipecat_runner_main()
+    logger.info(f"Persian Live Voice UI ready -> http://{config.host}:{config.port}/")
+    uvicorn.run(create_app(), host=config.host, port=config.port)
 
 
 if __name__ == "__main__":
