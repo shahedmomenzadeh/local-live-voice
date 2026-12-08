@@ -8,6 +8,7 @@ import html as html_lib
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +125,13 @@ def build_harness_system_prompt(
 ) -> str:
     """Build the spoken-voice system prompt augmented with harness capabilities & memory."""
     lang = normalize_language(language or settings.get("language"))
+    now_str = datetime.now().astimezone().strftime("%A, %B %d, %Y %H:%M %Z").strip()
     parts = [base_prompt.strip()]
+    parts.append(
+        f"Current local date and time: {now_str}."
+        if lang == "en"
+        else f"تاریخ و زمان فعلی: {now_str}"
+    )
     harness = settings.get("harness") or {}
     if harness.get("enabled", True):
         ws = harness.get("workspace_dir") or "."
@@ -138,6 +145,7 @@ def build_harness_system_prompt(
                 parts.append(
                     f"You are a live voice assistant equipped with software engineering, web search, and memory tools in workspace '{ws}'. "
                     "Use file and terminal tools for code tasks, MCP or web fetch tools for search, and memory tools for persistent notes. "
+                    "If basic search snippets lack exact facts or an extracted page only shows ads or empty text (JavaScript-rendered sites), retry with search_depth='advanced' or extract an alternative static/official source such as weather.gov or Wikipedia. "
                     "Your final response will be spoken aloud, so summarize outcomes clearly in natural conversational English without raw code dumps or backticks."
                 )
         elif is_agy:
@@ -149,6 +157,7 @@ def build_harness_system_prompt(
             parts.append(
                 f"تو یک دستیار صوتی مجهز به ابزارهای مهندسی نرم‌افزار، جستجو و حافظه در پوشه کاری «{ws}» هستی. "
                 "برای کار با کد از ابزارهای فایل و ترمینال، برای جستجوی وب از ابزارهای MCP و دریافت صفحه، و برای یادداشت‌های ماندگار از حافظه استفاده کن. "
+                "اگر خلاصه‌های جستجو اطلاعات دقیق نداشتند یا صفحه استخراج‌شده فقط تبلیغ یا متن خالی بود، با عمق پیشرفته (search_depth='advanced') دوباره جستجو کن یا لینک استاتیک/رسمی دیگری مثل weather.gov یا ویکی‌پدیا را بخوان. "
                 "پاسخ نهایی برای پخش صوتی است؛ پس نتیجه کار را کوتاه، روان و محاوره‌ای به فارسی بگو و از خواندن نشانه‌های کد، بک‌تیک یا خروجی خام طولانی خودداری کن."
             )
 

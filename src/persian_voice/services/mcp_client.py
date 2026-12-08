@@ -60,16 +60,20 @@ def unwrap_mcp_result(resp: dict[str, Any] | None) -> str:
         raise RuntimeError(msg or "MCP tool error")
 
     result = resp.get("result") or {}
-    if isinstance(result.get("structuredContent"), dict):
-        text = json.dumps(result["structuredContent"], ensure_ascii=False, indent=2)
-    else:
-        chunks = [
-            str(block.get("text", ""))
-            for block in (result.get("content") or [])
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        text = "\n".join(c for c in chunks if c).strip()
-        if not text and result:
+    chunks = [
+        str(block.get("text", ""))
+        for block in (result.get("content") or [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    text = "\n".join(c for c in chunks if c).strip()
+    if not text:
+        sc = result.get("structuredContent")
+        if isinstance(sc, dict):
+            if set(sc.keys()) == {"result"} and isinstance(sc.get("result"), str):
+                text = sc["result"].strip()
+            else:
+                text = json.dumps(sc, ensure_ascii=False, indent=2)
+        elif result:
             text = json.dumps(result, ensure_ascii=False)
 
     if len(text) > _MAX_MCP_TEXT:

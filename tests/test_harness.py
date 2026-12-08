@@ -458,3 +458,30 @@ def test_list_files_and_grep_prune_skipped_dirs_and_stay_nonblocking(tmp_path: P
         assert not any(type(f).__name__ == "TTSSpeakFrame" for f in llm.frames)
 
     asyncio.run(_run())
+
+
+def test_unwrap_mcp_result_prefers_clean_text_and_unwraps_single_result():
+    from datetime import datetime
+    from persian_voice.services.mcp_client import unwrap_mcp_result
+
+    # Siftdog populates both `content` text and `structuredContent: {"result": ...}`.
+    raw_text = "## https://weather.gov/10018\n47°F Fair"
+    unwrapped = unwrap_mcp_result(
+        {
+            "result": {
+                "content": [{"type": "text", "text": raw_text}],
+                "structuredContent": {"result": raw_text},
+            }
+        }
+    )
+    assert unwrapped == raw_text
+
+    # structuredContent-only with single `result` string is also unwrapped cleanly.
+    sc_only = unwrap_mcp_result({"result": {"structuredContent": {"result": "plain output"}}})
+    assert sc_only == "plain output"
+
+    year = str(datetime.now().year)
+    p_en = build_harness_system_prompt("BASE", {"harness": {"enabled": True}}, {}, language="en")
+    p_fa = build_harness_system_prompt("BASE", {"harness": {"enabled": True}}, {}, language="fa")
+    assert "Current local date and time:" in p_en and year in p_en
+    assert "تاریخ و زمان فعلی:" in p_fa and year in p_fa
