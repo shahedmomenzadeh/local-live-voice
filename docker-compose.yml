@@ -35,6 +35,9 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "7860"
+      ASR_DEVICE: "cpu"
+      TTS_DEVICE: "cpu"
+      RUNNING_IN_DOCKER: "1"
       SIFTDOG_MCP_URL: http://siftdog:8000/mcp
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8888/v1}
     volumes:

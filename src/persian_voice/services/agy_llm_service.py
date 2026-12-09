@@ -181,18 +181,40 @@ async def _run_cli_capture(cmd: list[str], timeout: float) -> tuple[int, str, st
     return proc.returncode if proc.returncode is not None else -1, out, err
 
 
+def is_running_in_container() -> bool:
+    """Return True if the server process is executing inside a Docker/OCI container."""
+    return (
+        os.environ.get("RUNNING_IN_DOCKER", "").strip() == "1"
+        or Path("/.dockerenv").exists()
+    )
+
+
+def _container_cli_hint(cli_name: str) -> str:
+    return (
+        f"Running inside Docker: host CLI '{cli_name}' is outside the container. "
+        "Either switch to Local/Custom API URL, or run Siftdog in Docker and start voice-app natively on the host."
+    )
+
+
 async def check_agy_status(*, timeout: float = 18.0) -> dict[str, Any]:
     """Check whether `agy` CLI is installed, authenticated (via quota), and list models/MCPs."""
+    in_docker = is_running_in_container()
     binary = resolve_agy_binary()
     if not binary:
+        err = (
+            _container_cli_hint("agy")
+            if in_docker
+            else "Antigravity CLI (`agy`) was not found on PATH."
+        )
         return {
             "installed": False,
             "authenticated": False,
+            "running_in_docker": in_docker,
             "binary_path": "",
             "quota_lines": [],
             "models": [],
             "mcp_servers": [],
-            "error": "Antigravity CLI (`agy`) was not found on PATH.",
+            "error": err,
         }
 
     usage_res, models_res, mcp_res = await asyncio.gather(
@@ -230,6 +252,7 @@ async def check_agy_status(*, timeout: float = 18.0) -> dict[str, Any]:
     return {
         "installed": True,
         "authenticated": authenticated,
+        "running_in_docker": in_docker,
         "binary_path": binary,
         "quota_lines": quota_lines,
         "models": models,
@@ -240,18 +263,25 @@ async def check_agy_status(*, timeout: float = 18.0) -> dict[str, Any]:
 
 async def check_claude_status(*, timeout: float = 12.0) -> dict[str, Any]:
     """Check whether `claude` CLI is installed locally and authenticated."""
+    in_docker = is_running_in_container()
     binary = resolve_claude_binary()
     if not binary:
+        err = (
+            _container_cli_hint("claude")
+            if in_docker
+            else (
+                "Claude Code CLI (`claude`) was not found on PATH. "
+                "Install it separately if you have a Claude subscription or ANTHROPIC_API_KEY."
+            )
+        )
         return {
             "installed": False,
             "authenticated": False,
+            "running_in_docker": in_docker,
             "binary_path": "",
             "version": "",
             "auth_output": "",
-            "error": (
-                "Claude Code CLI (`claude`) was not found on PATH. "
-                "Install it separately if you have a Claude subscription or ANTHROPIC_API_KEY."
-            ),
+            "error": err,
         }
 
     ver_res, auth_res = await asyncio.gather(
@@ -270,6 +300,7 @@ async def check_claude_status(*, timeout: float = 12.0) -> dict[str, Any]:
     return {
         "installed": True,
         "authenticated": authenticated,
+        "running_in_docker": in_docker,
         "binary_path": binary,
         "version": ver_out.splitlines()[0] if ver_out else "",
         "auth_output": combined_auth or ("ANTHROPIC_API_KEY set" if has_env_key else ""),
@@ -279,18 +310,25 @@ async def check_claude_status(*, timeout: float = 12.0) -> dict[str, Any]:
 
 async def check_codex_status(*, timeout: float = 12.0) -> dict[str, Any]:
     """Check whether `codex` CLI is installed locally and authenticated."""
+    in_docker = is_running_in_container()
     binary = resolve_codex_binary()
     if not binary:
+        err = (
+            _container_cli_hint("codex")
+            if in_docker
+            else (
+                "OpenAI Codex CLI (`codex`) was not found on PATH. "
+                "Install it separately if you have a Codex/OpenAI subscription or OPENAI_API_KEY."
+            )
+        )
         return {
             "installed": False,
             "authenticated": False,
+            "running_in_docker": in_docker,
             "binary_path": "",
             "version": "",
             "auth_output": "",
-            "error": (
-                "OpenAI Codex CLI (`codex`) was not found on PATH. "
-                "Install it separately if you have a Codex/OpenAI subscription or OPENAI_API_KEY."
-            ),
+            "error": err,
         }
 
     ver_res, auth_res = await asyncio.gather(
@@ -309,6 +347,7 @@ async def check_codex_status(*, timeout: float = 12.0) -> dict[str, Any]:
     return {
         "installed": True,
         "authenticated": authenticated,
+        "running_in_docker": in_docker,
         "binary_path": binary,
         "version": ver_out.splitlines()[0] if ver_out else "",
         "auth_output": combined_auth or ("OPENAI_API_KEY set" if has_env_key else ""),

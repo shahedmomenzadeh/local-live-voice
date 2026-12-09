@@ -23,7 +23,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AVA_CACHE_DIR=/app/.cache/huggingface \
     TORCH_HOME=/app/.cache/torch \
     XDG_CACHE_HOME=/app/.cache/xdg \
-    TMPDIR=/app/.cache/tmp
+    TMPDIR=/app/.cache/tmp \
+    ASR_DEVICE=cpu \
+    TTS_DEVICE=cpu \
+    RUNNING_IN_DOCKER=1
 
 COPY pyproject.toml uv.lock README.md AGENT.md ./
 COPY src ./src

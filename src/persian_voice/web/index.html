@@ -160,10 +160,28 @@
       <div class="model-download-copy">
         <strong id="voiceDownloadTitle">Model not downloaded</strong>
         <span id="voiceDownloadDesc" class="muted-label">Download this TTS model to preview &amp; activate its voices.</span>
+        <div id="voiceDownloadProgressWrap" class="download-progress-wrap" hidden>
+          <div class="download-progress-bar"><div id="voiceDownloadProgressFill" class="download-progress-fill"></div></div>
+          <span id="voiceDownloadPercent" class="download-progress-meta">0%</span>
+        </div>
       </div>
       <div class="check-row">
         <button id="voiceDownloadBtn" type="button" class="drawer-btn drawer-btn--accent">Download Model</button>
         <span id="voiceDownloadPill" class="status-pill status-pill--neutral" hidden></span>
+      </div>
+    </div>
+
+    <div id="asrMissingBanner" class="model-download-banner asr-missing-banner" hidden>
+      <div class="model-download-copy">
+        <strong id="asrMissingTitle">Speech recognition (ASR) model missing</strong>
+        <span id="asrMissingDesc" class="muted-label">Download the ASR model for this language to enable voice input.</span>
+        <div id="asrMissingProgressWrap" class="download-progress-wrap" hidden>
+          <div class="download-progress-bar"><div id="asrMissingProgressFill" class="download-progress-fill"></div></div>
+          <span id="asrMissingPercent" class="download-progress-meta">0%</span>
+        </div>
+      </div>
+      <div class="check-row">
+        <button id="asrMissingDownloadBtn" type="button" class="drawer-btn drawer-btn--accent">Download ASR</button>
       </div>
     </div>
 
@@ -184,7 +202,8 @@
     <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
       <button type="button" class="settings-tab is-active" data-settings-tab="llm" role="tab" aria-selected="true">LLM Backend</button>
       <button type="button" class="settings-tab" data-settings-tab="mcp" role="tab" aria-selected="false">MCP Servers</button>
-      <button type="button" class="settings-tab" data-settings-tab="models" role="tab" aria-selected="false">Models</button>
+      <button type="button" class="settings-tab" data-settings-tab="asr" role="tab" aria-selected="false">ASR Models</button>
+      <button type="button" class="settings-tab" data-settings-tab="tts" role="tab" aria-selected="false">TTS Models</button>
       <button type="button" class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">Harness &amp; Memory</button>
     </div>
 
@@ -265,6 +284,9 @@
         </div>
 
         <div id="llmPanelAgy" class="subpanel" hidden>
+          <div id="agyDockerWarn" class="docker-cli-warn" hidden>
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>agy</code> are outside the container. Use an OpenAI-compatible URL above, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+          </div>
           <div class="check-row">
             <button id="checkAgyBtn" type="button" class="drawer-btn drawer-btn--accent">Check AGY Auth &amp; Models</button>
             <span id="agyAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
@@ -311,6 +333,9 @@
         </div>
 
         <div id="llmPanelClaude" class="subpanel" hidden>
+          <div id="claudeDockerWarn" class="docker-cli-warn" hidden>
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>claude</code> are outside the container. Use an OpenAI-compatible URL, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+          </div>
           <div class="check-row">
             <button id="checkClaudeBtn" type="button" class="drawer-btn drawer-btn--accent">Check Claude CLI Auth</button>
             <span id="claudeAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
@@ -351,6 +376,9 @@
         </div>
 
         <div id="llmPanelCodex" class="subpanel" hidden>
+          <div id="codexDockerWarn" class="docker-cli-warn" hidden>
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>codex</code> are outside the container. Use an OpenAI-compatible URL, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+          </div>
           <div class="check-row">
             <button id="checkCodexBtn" type="button" class="drawer-btn drawer-btn--accent">Check Codex CLI Auth</button>
             <span id="codexAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
@@ -438,16 +466,25 @@
         </div>
       </div>
 
-      <!-- Tab 3: Models & Downloads -->
-      <div class="settings-panel" data-settings-panel="models" hidden>
+      <!-- Tab 3: ASR Models -->
+      <div class="settings-panel" data-settings-panel="asr" hidden>
         <div class="check-row" style="justify-content: space-between;">
-          <span id="modelsManagerSummary" class="muted-label">Manage downloaded ASR &amp; TTS models</span>
+          <span id="asrManagerSummary" class="muted-label">Speech recognition (ASR) models by language</span>
           <button id="openSetupWizardBtn" type="button" class="drawer-btn drawer-btn--accent">Open Setup Wizard</button>
         </div>
-        <div id="settingsModelsList" class="models-manager-list"></div>
+        <div id="settingsAsrList" class="models-manager-list"></div>
       </div>
 
-      <!-- Tab 4: Harness & Memory -->
+      <!-- Tab 4: TTS Models -->
+      <div class="settings-panel" data-settings-panel="tts" hidden>
+        <div class="check-row" style="justify-content: space-between;">
+          <span id="ttsManagerSummary" class="muted-label">Text-to-Speech (TTS) models &amp; Model Cards</span>
+          <button id="openSetupWizardFromTtsBtn" type="button" class="drawer-btn drawer-btn--accent">Open Setup Wizard</button>
+        </div>
+        <div id="settingsTtsList" class="models-manager-list"></div>
+      </div>
+
+      <!-- Tab 5: Harness & Memory -->
       <div class="settings-panel" data-settings-panel="harness" hidden>
         <div class="field-grid">
           <label class="field-label field-label--full">
@@ -534,12 +571,24 @@
           </label>
           <label id="setupModelRow" class="field-label">
             <span>Model ID (optional for CLI)</span>
-            <input id="setupModel" type="text" class="field-input" placeholder="e.g. gpt-4o-mini or gemma-4" />
+            <input id="setupModel" type="text" list="setupModelsDatalist" class="field-input" placeholder="e.g. gpt-4o-mini or gemma-4" />
+            <datalist id="setupModelsDatalist"></datalist>
           </label>
           <label id="setupApiKeyRow" class="field-label field-label--full">
             <span>API Key (optional)</span>
             <input id="setupApiKey" type="password" class="field-input" placeholder="sk-..." autocomplete="off" />
           </label>
+        </div>
+        <div id="setupCheckApiRow" class="check-row">
+          <button id="setupCheckLlmBtn" type="button" class="drawer-btn drawer-btn--accent">Check Connection &amp; Fetch Models</button>
+          <span id="setupCheckLlmStatus" class="status-pill status-pill--neutral">Not checked</span>
+        </div>
+        <div id="setupCheckCliRow" class="check-row" hidden>
+          <button id="setupCheckCliBtn" type="button" class="drawer-btn drawer-btn--accent">Check CLI Availability</button>
+          <span id="setupCheckCliStatus" class="status-pill status-pill--neutral">Unchecked</span>
+        </div>
+        <div id="setupDockerCliWarn" class="docker-cli-warn" hidden>
+          <strong>Note (Docker Container):</strong> Host CLI agents (<code>agy</code>, <code>claude</code>, <code>codex</code>) are not installed inside this container. For Docker usage, choose <strong>Local Server</strong> or <strong>Custom API</strong> — or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
         </div>
         <p id="setupCliHint" class="muted-label" hidden></p>
         <label class="toggle-item"><input id="setupEnableSiftdog" type="checkbox" checked /> Enable bundled Siftdog + SearXNG Search MCP server</label>

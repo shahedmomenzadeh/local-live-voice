@@ -19,6 +19,7 @@ dependencies = [
     "sentencepiece>=0.2.0",
     "sherpa-onnx>=2.0.3",
     "soundfile>=0.13.1",
+    "torch>=2.14.0,<2.16",
     "uvicorn>=0.32.0",
 ]
 
@@ -41,6 +42,12 @@ override-dependencies = ["torch>=2.14.0,<2.16"]
 [tool.uv.sources]
 ava-tts = { url = "https://huggingface.co/xmanii/Ava-82M/resolve/main/ava_tts-0.2.0-py3-none-any.whl" }
 en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [

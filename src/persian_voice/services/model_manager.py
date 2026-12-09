@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fnmatch
+import inspect
 import os
 import threading
 import time
@@ -228,16 +230,9 @@ def _verify_files(base_dir: Path, files: tuple[str, ...], label: str) -> None:
             raise FileNotFoundError(f"Expected non-empty {label} artifact missing: {path}")
 
 
-def _prewarm_persian_g2p_tiny(notify: Callable[[str], None]) -> None:
-    from huggingface_hub import snapshot_download
-
-    for rev in (None, PERSIAN_G2P_TINY_REV):
-        label = rev[:8] if rev else "main"
-        notify(f"Caching {PERSIAN_G2P_TINY_REPO}@{label}...")
-        snapshot_download(repo_id=PERSIAN_G2P_TINY_REPO, revision=rev)
-
-
 def _cuda_available() -> bool:
+    if os.environ.get("ASR_DEVICE", "auto").strip().lower() == "cpu":
+        return False
     try:
         import torch
 
@@ -246,32 +241,208 @@ def _cuda_available() -> bool:
         return False
 
 
+def _make_emitter(
+    progress_cb: Callable[..., None] | None,
+) -> Callable[[str, int | None], None]:
+    if progress_cb is None:
+        return lambda msg, pct=None: logger.info(
+            f"[{pct}%] {msg}" if pct is not None else msg
+        )
+    try:
+        sig = inspect.signature(progress_cb)
+        params = [
+            p
+            for p in sig.parameters.values()
+            if p.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+        )
+        accepts_two = has_varargs or len(params) >= 2
+    except Exception:
+        accepts_two = False
+
+    if accepts_two:
+        return lambda msg, pct=None: progress_cb(msg, pct)  # type: ignore[misc]
+    return lambda msg, pct=None: progress_cb(msg)
+
+
+def _match_patterns(filename: str, patterns: list[str] | tuple[str, ...] | None) -> bool:
+    if not patterns:
+        return True
+    for pat in patterns:
+        if fnmatch.fnmatch(filename, pat):
+            return True
+        if pat.endswith("/**") and filename.startswith(pat[:-2]):
+            return True
+    return False
+
+
+def _sum_incomplete_bytes(scan_dirs: tuple[Path, ...]) -> int:
+    total = 0
+    for base in scan_dirs:
+        if not base.exists():
+            continue
+        try:
+            for path in base.rglob("*.incomplete"):
+                try:
+                    total += path.stat().st_size
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return total
+
+
+def _download_repo_with_progress(
+    repo_id: str,
+    *,
+    root: Path,
+    local_dir: Path | None = None,
+    allow_patterns: list[str] | tuple[str, ...] | None = None,
+    revision: str | None = None,
+    base_pct: int = 0,
+    end_pct: int = 100,
+    emit: Callable[[str, int | None], None],
+) -> None:
+    """Download matching HuggingFace repo files while reporting byte-level percentage progress."""
+    from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+
+    matched = []
+    try:
+        info = HfApi().model_info(
+            repo_id=repo_id,
+            revision=revision,
+            files_metadata=True,
+        )
+        matched = [
+            sib
+            for sib in (info.siblings or [])
+            if getattr(sib, "rfilename", None)
+            and _match_patterns(sib.rfilename, allow_patterns)
+        ]
+    except Exception as exc:
+        logger.debug(f"Could not inspect file sizes for {repo_id}: {exc}")
+
+    total_bytes = sum(int(getattr(s, "size", 0) or 0) for s in matched)
+    if not matched or total_bytes <= 0:
+        emit(f"Downloading {repo_id}...", base_pct + max(1, (end_pct - base_pct) // 5))
+        snapshot_download(
+            repo_id=repo_id,
+            revision=revision,
+            local_dir=str(local_dir) if local_dir is not None else None,
+            allow_patterns=list(allow_patterns) if allow_patterns else None,
+        )
+        emit(f"Finished downloading {repo_id}", end_pct)
+        return
+
+    scan_dirs: tuple[Path, ...] = tuple(
+        d
+        for d in (
+            (local_dir / ".cache") if local_dir is not None else None,
+            root / ".cache" / "huggingface" / "hub",
+        )
+        if d is not None
+    )
+    completed_bytes = 0
+    total_mb = total_bytes / (1024 * 1024)
+
+    for sib in matched:
+        fname = sib.rfilename
+        fsize = int(getattr(sib, "size", 0) or 0)
+        short_name = Path(fname).name
+        stop_evt = threading.Event()
+        last_reported = [-1]
+
+        def _watch(
+            cur_base: int = completed_bytes,
+            cur_name: str = short_name,
+            evt: threading.Event = stop_evt,
+            last: list[int] = last_reported,
+        ) -> None:
+            while not evt.wait(0.35):
+                active = _sum_incomplete_bytes(scan_dirs)
+                done = min(total_bytes, cur_base + active)
+                frac = done / total_bytes
+                pct = min(end_pct - 1, max(base_pct, int(base_pct + frac * (end_pct - base_pct))))
+                if pct != last[0]:
+                    last[0] = pct
+                    done_mb = done / (1024 * 1024)
+                    emit(f"Downloading {cur_name} ({done_mb:.0f} / {total_mb:.0f} MB)", pct)
+
+        watcher = threading.Thread(target=_watch, daemon=True)
+        watcher.start()
+        try:
+            hf_hub_download(
+                repo_id=repo_id,
+                filename=fname,
+                revision=revision,
+                local_dir=str(local_dir) if local_dir is not None else None,
+            )
+        finally:
+            stop_evt.set()
+            watcher.join(timeout=1.0)
+
+        completed_bytes = min(total_bytes, completed_bytes + fsize)
+        pct = min(end_pct, int(base_pct + (completed_bytes / total_bytes) * (end_pct - base_pct)))
+        done_mb = completed_bytes / (1024 * 1024)
+        emit(f"Downloading {short_name} ({done_mb:.0f} / {total_mb:.0f} MB)", pct)
+
+
+def _prewarm_persian_g2p_tiny(
+    root: Path,
+    emit: Callable[[str, int | None], None],
+    *,
+    base_pct: int = 60,
+    end_pct: int = 85,
+) -> None:
+    span = max(2, (end_pct - base_pct) // 2)
+    for idx, rev in enumerate((None, PERSIAN_G2P_TINY_REV)):
+        label = rev[:8] if rev else "main"
+        s_pct = base_pct + idx * span
+        e_pct = end_pct if idx == 1 else base_pct + span
+        emit(f"Caching {PERSIAN_G2P_TINY_REPO}@{label}...", s_pct)
+        _download_repo_with_progress(
+            PERSIAN_G2P_TINY_REPO,
+            root=root,
+            revision=rev,
+            base_pct=s_pct,
+            end_pct=e_pct,
+            emit=emit,
+        )
+
+
 def download_asr_model(
     project_root: Path,
     model_id: str,
     *,
     include_both_devices: bool = False,
-    progress_cb: Callable[[str], None] | None = None,
+    progress_cb: Callable[..., None] | None = None,
 ) -> Path:
     """Download a selected ASR model into <project_root>/models/asr/<id>/."""
     if model_id not in _ASR_INDEX:
         raise KeyError(f"Unknown ASR model: {model_id!r}")
 
     root = setup_local_env(Path(project_root))
-    notify = progress_cb or (lambda msg: logger.info(msg))
-    from huggingface_hub import snapshot_download
-
+    emit = _make_emitter(progress_cb)
     spec = _ASR_INDEX[model_id]
+
     if model_id == "shenava-rizeh-v1.6":
         target_dir = root / "models" / "asr" / "shenava-rizeh-v1.6"
         target_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading {spec.repo_id}...")
-        snapshot_download(
-            repo_id=spec.repo_id,
-            local_dir=str(target_dir),
-            allow_patterns=list(SHENAVA_FILES),
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            local_dir=target_dir,
+            allow_patterns=SHENAVA_FILES,
+            base_pct=5,
+            end_pct=96,
+            emit=emit,
         )
         _verify_files(target_dir, SHENAVA_FILES, "Shenava ASR")
+        emit(f"{spec.name} ready", 100)
         return target_dir
 
     # niagara-84m-batch.en
@@ -286,13 +457,18 @@ def download_asr_model(
             else ("niagara-84m-batch.en-cpu.pt2",)
         )
     patterns = [*NIAGARA_COMMON_FILES, *pt2_files]
-    notify(f"Downloading {spec.repo_id} ({', '.join(pt2_files)})...")
-    snapshot_download(
-        repo_id=spec.repo_id,
-        local_dir=str(target_dir),
+    emit(f"Downloading {spec.repo_id} ({', '.join(pt2_files)})...", 5)
+    _download_repo_with_progress(
+        spec.repo_id,
+        root=root,
+        local_dir=target_dir,
         allow_patterns=patterns,
+        base_pct=5,
+        end_pct=96,
+        emit=emit,
     )
     _verify_files(target_dir, tuple(patterns), "Niagara ASR")
+    emit(f"{spec.name} ready", 100)
     return target_dir
 
 
@@ -301,16 +477,14 @@ def download_tts_model(
     model_id: str,
     *,
     generate_samples: bool = True,
-    progress_cb: Callable[[str], None] | None = None,
+    progress_cb: Callable[..., None] | None = None,
 ) -> Path:
     """Download a selected TTS model into local project directories and optionally build WAV samples."""
     if model_id not in _TTS_INDEX:
         raise KeyError(f"Unknown TTS model: {model_id!r}")
 
     root = setup_local_env(Path(project_root))
-    notify = progress_cb or (lambda msg: logger.info(msg))
-    from huggingface_hub import snapshot_download
-
+    emit = _make_emitter(progress_cb)
     spec = _TTS_INDEX[model_id]
     result_dir: Path
 
@@ -319,7 +493,15 @@ def download_tts_model(
 
         cache_dir = Path(os.environ["AVA_CACHE_DIR"])
         cache_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading & warming {spec.repo_id}...")
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            base_pct=5,
+            end_pct=78,
+            emit=emit,
+        )
+        emit(f"Warming up {spec.name} + Homo-GE2PE...", 82)
         ava = Ava.from_pretrained(spec.repo_id, cache_dir=cache_dir)
         ava.generate("سلام")
         result_dir = cache_dir
@@ -327,41 +509,53 @@ def download_tts_model(
     elif model_id == "tiny-ava":
         target_dir = root / "models" / "tts" / "tiny-ava"
         target_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading {spec.repo_id}...")
-        snapshot_download(
-            repo_id=spec.repo_id,
-            local_dir=str(target_dir),
-            allow_patterns=list(TINY_AVA_FILES),
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            local_dir=target_dir,
+            allow_patterns=TINY_AVA_FILES,
+            base_pct=5,
+            end_pct=58,
+            emit=emit,
         )
         _verify_files(target_dir, TINY_AVA_FILES, "tiny-ava")
-        _prewarm_persian_g2p_tiny(notify)
+        _prewarm_persian_g2p_tiny(root, emit, base_pct=60, end_pct=86)
         result_dir = target_dir
 
     elif model_id == "tiny-voca-persian":
         target_dir = root / "models" / "tts" / "tiny-voca-persian"
         target_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading {spec.repo_id}...")
-        snapshot_download(
-            repo_id=spec.repo_id,
-            local_dir=str(target_dir),
-            allow_patterns=list(TINY_VOCA_PATTERNS),
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            local_dir=target_dir,
+            allow_patterns=TINY_VOCA_PATTERNS,
+            base_pct=5,
+            end_pct=58,
+            emit=emit,
         )
         _verify_files(
             target_dir,
             ("tiny-voca-persian.pt", "config.json", "code/tiny_voca/infer.py"),
             "tiny-voca-persian",
         )
-        _prewarm_persian_g2p_tiny(notify)
+        _prewarm_persian_g2p_tiny(root, emit, base_pct=60, end_pct=86)
         result_dir = target_dir
 
     elif model_id == "gooya-v2":
         target_dir = root / "models" / "tts" / "gooya-v2"
         target_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading {spec.repo_id}...")
-        snapshot_download(
-            repo_id=spec.repo_id,
-            local_dir=str(target_dir),
-            allow_patterns=list(GOOYA_PATTERNS),
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            local_dir=target_dir,
+            allow_patterns=GOOYA_PATTERNS,
+            base_pct=5,
+            end_pct=86,
+            emit=emit,
         )
         _verify_files(
             target_dir,
@@ -379,26 +573,36 @@ def download_tts_model(
     else:  # kokoro-82m
         target_dir = root / "models" / "tts" / "kokoro-82m"
         target_dir.mkdir(parents=True, exist_ok=True)
-        notify(f"Downloading {spec.repo_id}...")
-        snapshot_download(
-            repo_id=spec.repo_id,
-            local_dir=str(target_dir),
-            allow_patterns=list(KOKORO_PATTERNS),
+        emit(f"Downloading {spec.repo_id}...", 5)
+        _download_repo_with_progress(
+            spec.repo_id,
+            root=root,
+            local_dir=target_dir,
+            allow_patterns=KOKORO_PATTERNS,
+            base_pct=5,
+            end_pct=86,
+            emit=emit,
         )
         _verify_files(target_dir, KOKORO_PATTERNS, "Kokoro-82M")
         result_dir = target_dir
 
     if generate_samples:
-        notify(f"Generating voice preview samples for {spec.name}...")
+        emit(f"Generating voice preview samples for {spec.name}...", 90)
         try:
             reg = get_tts_registry()
             if reg.project_root != root:
                 reg = TTSRegistry(project_root=root)
         except Exception:
             reg = TTSRegistry(project_root=root)
-        for voice in spec.voices:
+        total_v = max(1, len(spec.voices))
+        for idx, voice in enumerate(spec.voices, start=1):
             reg.get_or_create_sample_wav(spec.id, voice.id)
+            emit(
+                f"Prepared sample {idx}/{total_v} ({voice.name})",
+                min(99, 90 + int((idx / total_v) * 9)),
+            )
 
+    emit(f"{spec.name} ready", 100)
     return result_dir
 
 
@@ -427,13 +631,20 @@ class ModelManager:
         state: str,
         message: str = "",
         error: str = "",
+        percent: int | None = None,
     ) -> None:
         key = self._key(kind, model_id)
         with self._lock:
+            prev_pct = int((self._states.get(key) or {}).get("percent", 0))
+            if percent is None:
+                eff_pct = 100 if state == "ready" else (0 if state == "queued" else prev_pct)
+            else:
+                eff_pct = max(0, min(100, int(percent)))
             self._states[key] = {
                 "state": state,
                 "message": message,
                 "error": error,
+                "percent": eff_pct,
                 "updated_at": round(time.time(), 3),
             }
 
@@ -443,7 +654,7 @@ class ModelManager:
             entry = self._states.get(key)
             if entry:
                 return dict(entry)
-        return {"state": "idle", "message": "", "error": "", "updated_at": 0.0}
+        return {"state": "idle", "message": "", "error": "", "percent": 0, "updated_at": 0.0}
 
     def start_downloads(
         self,
@@ -481,6 +692,7 @@ class ModelManager:
                     "state": "queued",
                     "message": "Queued for download",
                     "error": "",
+                    "percent": 0,
                     "updated_at": round(time.time(), 3),
                 }
                 self._queue.append((kind, model_id, gen_samples))
@@ -504,10 +716,10 @@ class ModelManager:
                     return
                 kind, model_id, gen_samples = self._queue.pop(0)
 
-            def _notify(msg: str, k: str = kind, m: str = model_id) -> None:
-                self._set_state(k, m, "downloading", msg)
+            def _notify(msg: str, percent: int | None = None, k: str = kind, m: str = model_id) -> None:
+                self._set_state(k, m, "downloading", msg, percent=percent)
 
-            self._set_state(kind, model_id, "downloading", "Starting download...")
+            self._set_state(kind, model_id, "downloading", "Starting download...", percent=1)
             try:
                 if kind == "asr":
                     download_asr_model(self._project_root, model_id, progress_cb=_notify)
@@ -518,7 +730,7 @@ class ModelManager:
                         generate_samples=gen_samples,
                         progress_cb=_notify,
                     )
-                self._set_state(kind, model_id, "ready", "Downloaded and verified")
+                self._set_state(kind, model_id, "ready", "Downloaded and verified", percent=100)
             except Exception as exc:
                 logger.exception(f"Download failed for {kind}:{model_id}: {exc}")
                 self._set_state(kind, model_id, "error", "Download failed", error=str(exc))

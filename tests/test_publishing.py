@@ -119,7 +119,9 @@ def test_model_manager_background_download_lifecycle(tmp_path: Path):
     shenava_state = next(x for x in final_status["asr"] if x["id"] == "shenava-rizeh-v1.6")
     gooya_state = next(x for x in final_status["tts"] if x["id"] == "gooya-v2")
     assert shenava_state["download"]["state"] == "ready"
+    assert shenava_state["download"]["percent"] == 100
     assert gooya_state["download"]["state"] == "ready"
+    assert gooya_state["download"]["percent"] == 100
 
 
 def test_settings_store_defaults_siftdog_and_cli_providers(tmp_path: Path):
@@ -207,6 +209,15 @@ async def test_claude_and_codex_stream_parsing_and_auth_checks(tmp_path: Path, m
         res_cx = await check_codex_status()
         assert res_cx["installed"] is False
         assert res_cx["authenticated"] is False
+
+    # Docker container hint appears clearly when CLI binaries are missing in container
+    with (
+        patch("persian_voice.services.agy_llm_service.is_running_in_container", return_value=True),
+        patch("persian_voice.services.agy_llm_service.resolve_claude_binary", return_value=""),
+    ):
+        res_docker = await check_claude_status()
+        assert res_docker["running_in_docker"] is True
+        assert "docker" in res_docker["error"].lower()
 
     # Claude streaming NDJSON
     claude = ClaudeCodeLLMService(
@@ -338,18 +349,31 @@ def test_publishing_server_endpoints_and_ui_elements(tmp_path: Path):
             'id="setupModal"',
             'data-provider="claude"',
             'data-provider="codex"',
-            'data-settings-tab="models"',
+            'data-settings-tab="asr"',
+            'data-settings-tab="tts"',
+            'id="setupCheckLlmBtn"',
+            'id="setupCheckCliBtn"',
+            'id="setupDockerCliWarn"',
+            'id="asrMissingBanner"',
+            'id="voiceDownloadProgressWrap"',
             'id="modelCardLink"',
             'id="voiceDownloadBtn"',
             "Siftdog Search MCP",
         ):
             assert token in html
 
+        css = client.get("/static/styles.css").text
+        assert "[hidden]" in css
+
         status = client.get("/api/models/status").json()
         assert status["setup_completed"] is False
         assert status["has_installed_models"] is False
+        assert "running_in_docker" in status
         assert len(status["asr"]) == 2
         assert len(status["tts"]) == 5
+
+        settings_json = client.get("/api/settings").json()
+        assert "running_in_docker" in settings_json
 
         # Uninstalled TTS model cannot be activated until downloaded
         conflict = client.post("/api/tts/select", json={"model": "ava-82m", "voice": "ava"})

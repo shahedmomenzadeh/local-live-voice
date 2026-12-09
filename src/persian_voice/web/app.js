@@ -273,6 +273,16 @@ class VoiceClient {
     this.voiceDownloadDesc = document.getElementById("voiceDownloadDesc");
     this.voiceDownloadBtn = document.getElementById("voiceDownloadBtn");
     this.voiceDownloadPill = document.getElementById("voiceDownloadPill");
+    this.voiceDownloadProgressWrap = document.getElementById("voiceDownloadProgressWrap");
+    this.voiceDownloadProgressFill = document.getElementById("voiceDownloadProgressFill");
+    this.voiceDownloadPercent = document.getElementById("voiceDownloadPercent");
+    this.asrMissingBanner = document.getElementById("asrMissingBanner");
+    this.asrMissingTitle = document.getElementById("asrMissingTitle");
+    this.asrMissingDesc = document.getElementById("asrMissingDesc");
+    this.asrMissingDownloadBtn = document.getElementById("asrMissingDownloadBtn");
+    this.asrMissingProgressWrap = document.getElementById("asrMissingProgressWrap");
+    this.asrMissingProgressFill = document.getElementById("asrMissingProgressFill");
+    this.asrMissingPercent = document.getElementById("asrMissingPercent");
     this.voiceGrid = document.getElementById("voiceGrid");
     this.sampleAudio = document.getElementById("sampleAudio");
 
@@ -329,7 +339,8 @@ class VoiceClient {
     this.lastUserInputAt = 0;
 
     this.catalog = [];
-    this.modelsStatus = { asr: [], tts: [], any_downloading: false, setup_completed: true };
+    this.modelsStatus = { asr: [], tts: [], any_downloading: false, setup_completed: true, running_in_docker: false };
+    this.runningInDocker = false;
     this.modelPollTimer = null;
     this.setupLanguageMode = "fa";
     this.activeLanguage = "fa";
@@ -397,6 +408,14 @@ class VoiceClient {
       this.voiceDownloadBtn.addEventListener("click", () => {
         if (this.viewedModelId) {
           this._triggerDownload([], [this.viewedModelId]);
+        }
+      });
+    }
+    if (this.asrMissingDownloadBtn) {
+      this.asrMissingDownloadBtn.addEventListener("click", () => {
+        const targetId = this.asrMissingDownloadBtn.dataset.asrId;
+        if (targetId) {
+          this._triggerDownload([targetId], []);
         }
       });
     }
@@ -475,7 +494,34 @@ class VoiceClient {
     }
     this._updateVoiceButtonLabel();
     this._renderModelTabs();
+    this._renderAsrMissingBanner();
     this._renderVoiceGrid();
+  }
+
+  _renderAsrMissingBanner() {
+    if (!this.asrMissingBanner) return;
+    const asrList = this.modelsStatus?.asr || [];
+    const target = asrList.find((m) => m.language === this.activeLanguage);
+    if (!target || target.installed) {
+      this.asrMissingBanner.hidden = true;
+      return;
+    }
+    const dl = target.download || {};
+    const isBusy = dl.state === "queued" || dl.state === "downloading";
+    const pct = Number(dl.percent || 0);
+    this.asrMissingBanner.hidden = false;
+    this.asrMissingTitle.textContent = `${target.name} ASR not downloaded (${target.size_label || ""})`;
+    this.asrMissingDesc.textContent = isBusy
+      ? (dl.message || "Downloading speech recognition weights…")
+      : `Download ${target.name} to enable ${this.activeLanguage.toUpperCase()} voice input (or check Settings -> ASR Models).`;
+    this.asrMissingDownloadBtn.dataset.asrId = target.id;
+    this.asrMissingDownloadBtn.disabled = isBusy;
+    this.asrMissingDownloadBtn.textContent = isBusy ? `Downloading ${pct}%` : `Download ${target.name}`;
+    if (this.asrMissingProgressWrap) {
+      this.asrMissingProgressWrap.hidden = !isBusy;
+      this.asrMissingProgressFill.style.width = `${pct}%`;
+      this.asrMissingPercent.textContent = `${pct}% · ${dl.message || "Downloading…"}`;
+    }
   }
 
   async setLanguage(lang) {
@@ -532,6 +578,7 @@ class VoiceClient {
         ? this.activeModelId
         : (visible[0]?.id || this.activeModelId);
       this._renderModelTabs();
+      this._renderAsrMissingBanner();
       this._renderVoiceGrid();
     } else {
       this._stopSampleAudio();
@@ -578,9 +625,10 @@ class VoiceClient {
       const dl = viewed.download || {};
       const installed = viewed.installed !== false;
       const isBusy = dl.state === "queued" || dl.state === "downloading";
+      const pct = Number(dl.percent || 0);
       if (this.modelInstalledBadge) {
         if (isBusy) {
-          this._setPill(this.modelInstalledBadge, "neutral", dl.message || "Downloading…");
+          this._setPill(this.modelInstalledBadge, "neutral", `${pct}% · Downloading`);
         } else if (installed) {
           this._setPill(this.modelInstalledBadge, "ok", "Downloaded");
         } else if (dl.state === "error") {
@@ -597,7 +645,12 @@ class VoiceClient {
             ? (dl.message || "Downloading model weights…")
             : "Download this model to unlock voice previews and live synthesis.";
           this.voiceDownloadBtn.disabled = isBusy;
-          this.voiceDownloadBtn.textContent = isBusy ? "Downloading…" : `Download ${viewed.short_name}`;
+          this.voiceDownloadBtn.textContent = isBusy ? `Downloading ${pct}%` : `Download ${viewed.short_name}`;
+          if (this.voiceDownloadProgressWrap) {
+            this.voiceDownloadProgressWrap.hidden = !isBusy;
+            this.voiceDownloadProgressFill.style.width = `${pct}%`;
+            this.voiceDownloadPercent.textContent = `${pct}% · ${dl.message || "Downloading…"}`;
+          }
           if (dl.state === "error") {
             this.voiceDownloadPill.hidden = false;
             this._setPill(this.voiceDownloadPill, "err", dl.error || "Failed");
@@ -905,7 +958,11 @@ class VoiceClient {
           // ignore
         }
         if (resp.status === 409) {
-          this.toggleSetupModal(true);
+          if (String(detail).includes("ASR")) {
+            this.openSettingsTab("asr");
+          } else {
+            this.openSettingsTab("tts");
+          }
         }
         throw new Error(detail);
       }
@@ -1134,17 +1191,7 @@ class VoiceClient {
     this.settingsBackdrop.addEventListener("click", () => this.toggleSettingsModal(false));
 
     for (const tabBtn of document.querySelectorAll(".settings-tab")) {
-      tabBtn.addEventListener("click", () => {
-        const target = tabBtn.dataset.settingsTab;
-        for (const b of document.querySelectorAll(".settings-tab")) {
-          const active = b.dataset.settingsTab === target;
-          b.classList.toggle("is-active", active);
-          b.setAttribute("aria-selected", String(active));
-        }
-        for (const panel of document.querySelectorAll(".settings-panel")) {
-          panel.hidden = panel.dataset.settingsPanel !== target;
-        }
-      });
+      tabBtn.addEventListener("click", () => this.openSettingsTab(tabBtn.dataset.settingsTab, { openModal: false }));
     }
 
     for (const pBtn of document.querySelectorAll(".provider-pill")) {
@@ -1174,6 +1221,13 @@ class VoiceClient {
       this.toggleSettingsModal(false);
       this.toggleSetupModal(true);
     });
+    const openFromTts = document.getElementById("openSetupWizardFromTtsBtn");
+    if (openFromTts) {
+      openFromTts.addEventListener("click", () => {
+        this.toggleSettingsModal(false);
+        this.toggleSetupModal(true);
+      });
+    }
 
     const transportSel = document.getElementById("mcpNewTransport");
     const syncTransportFields = () => {
@@ -1228,6 +1282,20 @@ class VoiceClient {
     }
   }
 
+  openSettingsTab(target, { openModal = true } = {}) {
+    if (openModal && this.settingsModal.hidden) {
+      this.toggleSettingsModal(true);
+    }
+    for (const b of document.querySelectorAll(".settings-tab")) {
+      const active = b.dataset.settingsTab === target;
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-selected", String(active));
+    }
+    for (const panel of document.querySelectorAll(".settings-panel")) {
+      panel.hidden = panel.dataset.settingsPanel !== target;
+    }
+  }
+
   toggleSettingsModal(forceOpen) {
     const willOpen = typeof forceOpen === "boolean" ? forceOpen : this.settingsModal.hidden;
     this.settingsModal.hidden = !willOpen;
@@ -1263,6 +1331,14 @@ class VoiceClient {
       const s = data.settings || {};
       const mem = data.memory || {};
       this.settingsData = s;
+      this.runningInDocker = Boolean(data.running_in_docker);
+      for (const warnId of ["agyDockerWarn", "claudeDockerWarn", "codexDockerWarn"]) {
+        const el = document.getElementById(warnId);
+        if (el) el.hidden = !this.runningInDocker;
+      }
+      if (this._syncSetupProviderFields) {
+        this._syncSetupProviderFields();
+      }
 
       const llm = s.llm || {};
       this.activeProvider = llm.provider || "local";
@@ -1454,12 +1530,26 @@ class VoiceClient {
       const isUrl = p === "local" || p === "custom";
       document.getElementById("setupBaseUrlRow").hidden = !isUrl;
       document.getElementById("setupApiKeyRow").hidden = !isUrl;
+      document.getElementById("setupCheckApiRow").hidden = !isUrl;
+      document.getElementById("setupCheckCliRow").hidden = isUrl;
+      const dockerWarn = document.getElementById("setupDockerCliWarn");
+      if (dockerWarn) {
+        dockerWarn.hidden = isUrl || !this.runningInDocker;
+      }
+
+      const urlInput = document.getElementById("setupBaseUrl");
+      if (isUrl && !urlInput.value.trim()) {
+        urlInput.placeholder = p === "custom"
+          ? "https://api.openai.com/v1"
+          : (this.runningInDocker ? "http://host.docker.internal:8888/v1" : "http://127.0.0.1:8888/v1");
+      }
+
       const hint = document.getElementById("setupCliHint");
       if (isUrl) {
         hint.hidden = true;
       } else if (p === "agy") {
         hint.hidden = false;
-        hint.textContent = "Runs headless `agy -p`. Verify authentication anytime in Settings -> LLM Backend.";
+        hint.textContent = "Runs headless `agy -p`. Verify authentication with the button above or in Settings -> LLM Backend.";
       } else if (p === "claude") {
         hint.hidden = false;
         hint.textContent = "Optional headless `claude -p`. Not installed by default — bring your own Claude subscription or ANTHROPIC_API_KEY.";
@@ -1468,10 +1558,80 @@ class VoiceClient {
         hint.textContent = "Optional headless `codex exec --json`. Not installed by default — bring your own Codex account or OPENAI_API_KEY.";
       }
     };
+    this._syncSetupProviderFields = syncSetupProviderFields;
     provSel.addEventListener("change", syncSetupProviderFields);
     syncSetupProviderFields();
 
+    const setupCheckLlmBtn = document.getElementById("setupCheckLlmBtn");
+    if (setupCheckLlmBtn) {
+      setupCheckLlmBtn.addEventListener("click", () => this._checkSetupOpenAi());
+    }
+    const setupCheckCliBtn = document.getElementById("setupCheckCliBtn");
+    if (setupCheckCliBtn) {
+      setupCheckCliBtn.addEventListener("click", () => this._checkSetupCli());
+    }
+
     this.setupSubmitBtn.addEventListener("click", () => this._submitSetup());
+  }
+
+  async _checkSetupOpenAi() {
+    const provider = document.getElementById("setupProviderSelect").value;
+    const profile = provider === "custom" ? "custom" : "local";
+    const statusEl = document.getElementById("setupCheckLlmStatus");
+    const baseUrl = document.getElementById("setupBaseUrl").value.trim();
+    const apiKey = document.getElementById("setupApiKey").value.trim();
+    const modelInput = document.getElementById("setupModel");
+    const model = modelInput.value.trim();
+
+    this._setPill(statusEl, "neutral", "Checking…");
+    try {
+      const resp = await fetch("/api/llm/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile, base_url: baseUrl, api_key: apiKey, model }),
+      });
+      const res = await resp.json();
+      if (res.ok) {
+        const models = res.models || [];
+        const dl = document.getElementById("setupModelsDatalist");
+        if (dl && models.length) {
+          dl.innerHTML = "";
+          for (const m of models) {
+            const opt = document.createElement("option");
+            opt.value = m;
+            dl.appendChild(opt);
+          }
+          if (!model) {
+            modelInput.value = models[0];
+          }
+        }
+        const suffix = res.model_found ? " · model found" : models.length ? ` · ${models.length} models` : "";
+        this._setPill(statusEl, "ok", `Connected (${res.latency_ms}ms${suffix})`);
+      } else {
+        this._setPill(statusEl, "err", res.error || `HTTP ${res.status_code}`);
+      }
+    } catch (err) {
+      this._setPill(statusEl, "err", err.message || "Check failed");
+    }
+  }
+
+  async _checkSetupCli() {
+    const provider = document.getElementById("setupProviderSelect").value;
+    const statusEl = document.getElementById("setupCheckCliStatus");
+    if (!["agy", "claude", "codex"].includes(provider)) return;
+    this._setPill(statusEl, "neutral", `Checking ${provider}…`);
+    try {
+      const resp = await fetch(`/api/llm/${provider}/status`);
+      const res = await resp.json();
+      if (res.installed && res.authenticated) {
+        const ver = res.version ? ` · ${res.version}` : res.models?.length ? ` · ${res.models.length} models` : "";
+        this._setPill(statusEl, "ok", `Ready${ver}`);
+      } else {
+        this._setPill(statusEl, "err", res.error || "Not available");
+      }
+    } catch (err) {
+      this._setPill(statusEl, "err", err.message || "Check failed");
+    }
   }
 
   toggleSetupModal(forceOpen) {
@@ -1482,6 +1642,9 @@ class VoiceClient {
     if (willOpen) {
       this._loadModelsStatus();
       this._syncSetupLanguageDefaults();
+      if (this._syncSetupProviderFields) {
+        this._syncSetupProviderFields();
+      }
     }
   }
 
@@ -1498,8 +1661,15 @@ class VoiceClient {
       if (!resp.ok) return;
       const data = await resp.json();
       this.modelsStatus = data;
+      if (typeof data.running_in_docker === "boolean") {
+        this.runningInDocker = data.running_in_docker;
+        if (this._syncSetupProviderFields) {
+          this._syncSetupProviderFields();
+        }
+      }
       this._renderSetupModels();
       this._renderSettingsModelsTab();
+      this._renderAsrMissingBanner();
       await this._loadTtsCatalog();
 
       if (autoOpenSetup && data.setup_completed === false && this.setupModal) {
@@ -1519,7 +1689,7 @@ class VoiceClient {
 
   _ensureModelPolling() {
     if (this.modelPollTimer) return;
-    this.modelPollTimer = setInterval(() => this._loadModelsStatus(), 1600);
+    this.modelPollTimer = setInterval(() => this._loadModelsStatus(), 1000);
   }
 
   async _triggerDownload(asrIds, ttsIds) {
@@ -1575,16 +1745,34 @@ class VoiceClient {
     langPill.textContent = langTag;
     title.append(nameSpan, langPill, sizePill);
 
+    const dl = item.download || {};
+    const dlBusy = dl.state === "downloading" || dl.state === "queued";
+    const pct = Number(dl.percent || 0);
     const desc = document.createElement("div");
     desc.className = "setup-model-desc";
-    const dl = item.download || {};
     desc.textContent =
-      dl.state === "downloading" || dl.state === "queued"
-        ? dl.message || "Downloading…"
+      dlBusy
+        ? (dl.message || "Downloading…")
         : dl.state === "error"
-          ? dl.error || "Download error"
+          ? (dl.error || "Download error")
           : item.description;
     copy.append(title, desc);
+
+    if (dlBusy) {
+      const progWrap = document.createElement("div");
+      progWrap.className = "download-progress-wrap";
+      const bar = document.createElement("div");
+      bar.className = "download-progress-bar";
+      const fill = document.createElement("div");
+      fill.className = "download-progress-fill";
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      const meta = document.createElement("span");
+      meta.className = "download-progress-meta";
+      meta.textContent = `${pct}% · ${dl.state === "queued" ? "Queued" : "Downloading"}`;
+      progWrap.append(bar, meta);
+      copy.appendChild(progWrap);
+    }
     main.appendChild(copy);
 
     const actions = document.createElement("div");
@@ -1600,10 +1788,9 @@ class VoiceClient {
       actions.appendChild(link);
     }
 
-    const dlBusy = dl.state === "downloading" || dl.state === "queued";
     const pill = document.createElement("span");
     if (dlBusy) {
-      this._setPill(pill, "neutral", "Downloading…");
+      this._setPill(pill, "neutral", `${pct}%`);
     } else if (item.installed) {
       this._setPill(pill, "ok", "Installed");
     } else {
@@ -1616,7 +1803,7 @@ class VoiceClient {
       dlBtn.type = "button";
       dlBtn.className = "drawer-btn drawer-btn--accent";
       dlBtn.disabled = dlBusy;
-      dlBtn.textContent = dlBusy ? "Working…" : "Download";
+      dlBtn.textContent = dlBusy ? `${pct}%` : "Download";
       dlBtn.addEventListener("click", () => {
         this._triggerDownload(kind === "asr" ? [item.id] : [], kind === "tts" ? [item.id] : []);
       });
@@ -1655,23 +1842,34 @@ class VoiceClient {
   }
 
   _renderSettingsModelsTab() {
-    const container = document.getElementById("settingsModelsList");
-    const summary = document.getElementById("modelsManagerSummary");
-    if (!container) return;
-    container.innerHTML = "";
+    const asrContainer = document.getElementById("settingsAsrList");
+    const ttsContainer = document.getElementById("settingsTtsList");
+    const asrSummary = document.getElementById("asrManagerSummary");
+    const ttsSummary = document.getElementById("ttsManagerSummary");
 
     const asrList = this.modelsStatus.asr || [];
     const ttsList = this.modelsStatus.tts || [];
-    const installedCount = [...asrList, ...ttsList].filter((m) => m.installed).length;
-    if (summary) {
-      summary.textContent = `${installedCount} / ${asrList.length + ttsList.length} models installed`;
+
+    if (asrContainer) {
+      asrContainer.innerHTML = "";
+      const asrInstalled = asrList.filter((m) => m.installed).length;
+      if (asrSummary) {
+        asrSummary.textContent = `${asrInstalled} / ${asrList.length} ASR models installed`;
+      }
+      for (const item of asrList) {
+        asrContainer.appendChild(this._buildModelCardRow("asr", item, { checkbox: false }));
+      }
     }
 
-    for (const item of asrList) {
-      container.appendChild(this._buildModelCardRow("asr", item, { checkbox: false }));
-    }
-    for (const item of ttsList) {
-      container.appendChild(this._buildModelCardRow("tts", item, { checkbox: false }));
+    if (ttsContainer) {
+      ttsContainer.innerHTML = "";
+      const ttsInstalled = ttsList.filter((m) => m.installed).length;
+      if (ttsSummary) {
+        ttsSummary.textContent = `${ttsInstalled} / ${ttsList.length} TTS models installed`;
+      }
+      for (const item of ttsList) {
+        ttsContainer.appendChild(this._buildModelCardRow("tts", item, { checkbox: false }));
+      }
     }
   }
 

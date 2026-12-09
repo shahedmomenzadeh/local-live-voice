@@ -27,6 +27,7 @@ from persian_voice.services.agy_llm_service import (
     check_claude_status,
     check_codex_status,
     check_openai_endpoint,
+    is_running_in_container,
 )
 from persian_voice.services.approval_manager import get_approval_manager
 from persian_voice.services.mcp_client import sync_mcp_server_to_agy, test_mcp_server
@@ -249,6 +250,7 @@ def create_app(
         status = mgr.get_status()
         status["setup_completed"] = bool(store.get_raw().get("setup_completed", False))
         status["language"] = store.get_language()
+        status["running_in_docker"] = is_running_in_container()
         return status
 
     @app.post("/api/models/download", status_code=202)
@@ -263,6 +265,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         status["setup_completed"] = bool(store.get_raw().get("setup_completed", False))
         status["language"] = store.get_language()
+        status["running_in_docker"] = is_running_in_container()
         return status
 
     @app.post("/api/setup/complete")
@@ -334,6 +337,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         model_status["setup_completed"] = True
         model_status["language"] = active_lang
+        model_status["running_in_docker"] = is_running_in_container()
         return {"settings": updated_settings, "models": model_status}
 
     @app.get("/api/tts/models")
@@ -402,6 +406,7 @@ def create_app(
         return {
             "settings": store.to_public_dict(),
             "memory": store.read_memory(),
+            "running_in_docker": is_running_in_container(),
         }
 
     @app.post("/api/settings")
