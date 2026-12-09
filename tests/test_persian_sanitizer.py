@@ -155,3 +155,19 @@ async def test_context_trim_processor_preserves_system_and_caps_turns():
         {"role": "assistant", "content": "a4"},
     ]
     assert len(recorder.frames) == 1
+
+
+@pytest.mark.asyncio
+async def test_sanitizer_converts_streamed_persian_numbers_and_decimals():
+    sanitizer = PersianSanitizerProcessor(comma_min_chars=24, enable_direct_mode=True)
+    recorder = _wire(sanitizer)
+
+    for tok in ["جمع کل ", "123. ", "قیمت ", "12.", "5 تومان است."]:
+        await sanitizer.process_frame(LLMTextFrame(text=tok), FrameDirection.DOWNSTREAM)
+    await sanitizer.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
+
+    emitted = [f.text for f in recorder.frames if isinstance(f, LLMTextFrame)]
+    assert emitted == [
+        "جمع کل صد و بیست و سه.",
+        "قیمت دوازده ممیز پنج تومان است.",
+    ]

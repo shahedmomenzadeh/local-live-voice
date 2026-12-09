@@ -24,6 +24,7 @@ from persian_voice.services.tts_engines import (
     TTSRegistry,
     validate_model_voice,
 )
+from persian_voice.text_norm import replace_persian_numbers
 
 
 class MultiModelTTSService(TTSService):
@@ -93,6 +94,10 @@ class MultiModelTTSService(TTSService):
         clean_text = text.strip()
         if not clean_text:
             return
+        if self._language == "fa":
+            clean_text = replace_persian_numbers(clean_text).strip()
+            if not clean_text:
+                return
 
         standalone = not self.audio_context_available(context_id)
 

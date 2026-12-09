@@ -29,10 +29,10 @@ _INTERRUPTION_TYPES: tuple[type[Frame], ...] = tuple(
 # Sentence-ending boundaries flush immediately; clause boundaries flush once
 # accumulated text meets `comma_min_chars`.
 _BOUNDARY_RE = re.compile(
-    r"(?<!\d)\.(?!\d)[.!؟?]*|"  # period(s) not inside decimal numbers
-    r"[!؟?]+|"                  # exclamation / Persian or Latin question mark
-    r"\n+|"                     # newline
-    r"(?<!\d)[,،;؛](?!\d)"      # comma / semicolon not inside numbers
+    r"(?:(?<!\d)\.(?!\d)|\.(?=\s))[.!؟?]*|"  # sentence-ending period(s) (keeps decimal numbers like 3.14 intact)
+    r"[!؟?]+|"                                # exclamation / Persian or Latin question mark
+    r"\n+|"                                   # newline
+    r"(?<!\d)[,،;؛](?!\d)"                    # comma / semicolon not inside numbers
 )
 
 _SENTENCE_END_CHARS = frozenset(".!؟?\n")

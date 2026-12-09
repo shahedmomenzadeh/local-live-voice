@@ -23,6 +23,7 @@ from pipecat.transcriptions.language import Language
 from pipecat.utils.tracing.service_decorators import traced_tts
 
 from persian_voice.env_setup import setup_local_env
+from persian_voice.text_norm import replace_persian_numbers
 
 
 class AvaTTSService(TTSService):
@@ -86,7 +87,7 @@ class AvaTTSService(TTSService):
     @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         """Synthesize a Persian text clause into 24 kHz mono PCM16 audio frames."""
-        clean_text = text.strip()
+        clean_text = replace_persian_numbers(text.strip()).strip()
         if not clean_text:
             return
 
