@@ -1,4 +1,4 @@
-"""Antigravity CLI (agy) headless LLM service and endpoint/auth connection checkers."""
+"""Headless CLI LLM services (Antigravity `agy`, Claude Code `claude`, OpenAI `codex`) and endpoint/auth checkers."""
 
 from __future__ import annotations
 
@@ -45,17 +45,48 @@ def strip_ansi_and_spinners(text: str) -> str:
     return "\n".join(cleaned_lines)
 
 
-def resolve_agy_binary(explicit_path: str | None = None) -> str:
-    """Locate the `agy` CLI binary."""
+def _resolve_cli_binary(
+    name: str,
+    explicit_path: str | None = None,
+    fallbacks: tuple[str, ...] = (),
+) -> str:
     if explicit_path and os.path.isfile(explicit_path):
         return explicit_path
-    found = shutil.which("agy")
+    found = shutil.which(name)
     if found:
         return found
-    fallback = "/root/.local/bin/agy"
-    if os.path.isfile(fallback):
-        return fallback
+    for candidate in fallbacks:
+        expanded = os.path.expanduser(candidate)
+        if os.path.isfile(expanded):
+            return expanded
     return ""
+
+
+def resolve_agy_binary(explicit_path: str | None = None) -> str:
+    """Locate the `agy` CLI binary."""
+    return _resolve_cli_binary(
+        "agy",
+        explicit_path,
+        ("~/.local/bin/agy", "/root/.local/bin/agy", "/usr/local/bin/agy"),
+    )
+
+
+def resolve_claude_binary(explicit_path: str | None = None) -> str:
+    """Locate the `claude` CLI binary (optional external install; never auto-installed)."""
+    return _resolve_cli_binary(
+        "claude",
+        explicit_path,
+        ("~/.local/bin/claude", "~/.claude/local/claude", "/usr/local/bin/claude"),
+    )
+
+
+def resolve_codex_binary(explicit_path: str | None = None) -> str:
+    """Locate the `codex` CLI binary (optional external install; never auto-installed)."""
+    return _resolve_cli_binary(
+        "codex",
+        explicit_path,
+        ("~/.local/bin/codex", "/usr/local/bin/codex"),
+    )
 
 
 async def check_openai_endpoint(
@@ -111,10 +142,7 @@ async def check_openai_endpoint(
         ok = 200 <= resp.status_code < 300
         wanted = (model or "").strip()
         wanted_base = wanted.split(":", 1)[0]
-        model_found = (
-            bool(wanted)
-            and (wanted in models or wanted_base in models)
-        )
+        model_found = bool(wanted) and (wanted in models or wanted_base in models)
         err = "" if ok else f"HTTP {resp.status_code}: {resp.text[:240]}"
         return {
             "ok": ok,
@@ -210,8 +238,88 @@ async def check_agy_status(*, timeout: float = 18.0) -> dict[str, Any]:
     }
 
 
-class AgyLLMService(LLMService):
-    """Pipecat LLMService backed by headless `agy -p ... --output-format stream-json`."""
+async def check_claude_status(*, timeout: float = 12.0) -> dict[str, Any]:
+    """Check whether `claude` CLI is installed locally and authenticated."""
+    binary = resolve_claude_binary()
+    if not binary:
+        return {
+            "installed": False,
+            "authenticated": False,
+            "binary_path": "",
+            "version": "",
+            "auth_output": "",
+            "error": (
+                "Claude Code CLI (`claude`) was not found on PATH. "
+                "Install it separately if you have a Claude subscription or ANTHROPIC_API_KEY."
+            ),
+        }
+
+    ver_res, auth_res = await asyncio.gather(
+        _run_cli_capture([binary, "--version"], timeout=timeout),
+        _run_cli_capture([binary, "auth", "status"], timeout=timeout),
+    )
+    _, ver_out, _ = ver_res
+    auth_rc, auth_out, auth_err = auth_res
+    has_env_key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    authenticated = (auth_rc == 0) or has_env_key
+    combined_auth = "\n".join(p for p in (auth_out, auth_err) if p).strip()
+    error = ""
+    if not authenticated:
+        error = combined_auth or "Claude Code CLI is not authenticated (run `claude auth login`)."
+
+    return {
+        "installed": True,
+        "authenticated": authenticated,
+        "binary_path": binary,
+        "version": ver_out.splitlines()[0] if ver_out else "",
+        "auth_output": combined_auth or ("ANTHROPIC_API_KEY set" if has_env_key else ""),
+        "error": error,
+    }
+
+
+async def check_codex_status(*, timeout: float = 12.0) -> dict[str, Any]:
+    """Check whether `codex` CLI is installed locally and authenticated."""
+    binary = resolve_codex_binary()
+    if not binary:
+        return {
+            "installed": False,
+            "authenticated": False,
+            "binary_path": "",
+            "version": "",
+            "auth_output": "",
+            "error": (
+                "OpenAI Codex CLI (`codex`) was not found on PATH. "
+                "Install it separately if you have a Codex/OpenAI subscription or OPENAI_API_KEY."
+            ),
+        }
+
+    ver_res, auth_res = await asyncio.gather(
+        _run_cli_capture([binary, "--version"], timeout=timeout),
+        _run_cli_capture([binary, "login", "status"], timeout=timeout),
+    )
+    _, ver_out, _ = ver_res
+    auth_rc, auth_out, auth_err = auth_res
+    has_env_key = bool(os.environ.get("OPENAI_API_KEY", "").strip())
+    authenticated = (auth_rc == 0) or has_env_key
+    combined_auth = "\n".join(p for p in (auth_out, auth_err) if p).strip()
+    error = ""
+    if not authenticated:
+        error = combined_auth or "Codex CLI is not authenticated (run `codex login`)."
+
+    return {
+        "installed": True,
+        "authenticated": authenticated,
+        "binary_path": binary,
+        "version": ver_out.splitlines()[0] if ver_out else "",
+        "auth_output": combined_auth or ("OPENAI_API_KEY set" if has_env_key else ""),
+        "error": error,
+    }
+
+
+class SubprocessCLILLMService(LLMService):
+    """Shared base class for streaming headless CLI-backed LLM harnesses."""
+
+    _provider_label = "CLI"
 
     def __init__(
         self,
@@ -219,12 +327,9 @@ class AgyLLMService(LLMService):
         workspace_dir: Path | str,
         system_prompt: str,
         model: str = "",
-        effort: str = "",
-        mode: str = "accept-edits",
         timeout_secs: float = 180.0,
         continue_session: bool = True,
-        dangerously_skip_permissions: bool = False,
-        binary_path: str | None = None,
+        binary_path: str = "",
         **kwargs,
     ):
         if "settings" not in kwargs:
@@ -244,52 +349,27 @@ class AgyLLMService(LLMService):
         self._workspace_dir = str(Path(workspace_dir).resolve())
         self._system_prompt = system_prompt
         self._model = (model or "").strip()
-        self._effort = (effort or "").strip()
-        self._mode = (mode or "accept-edits").strip()
         self._timeout_secs = max(15.0, float(timeout_secs))
         self._continue_session = bool(continue_session)
-        self._dangerously_skip_permissions = bool(dangerously_skip_permissions)
-        self._binary_path = binary_path or resolve_agy_binary()
-        self._conversation_id: str | None = None
+        self._binary_path = binary_path
+        self._session_id: str | None = None
         self._active_proc: asyncio.subprocess.Process | None = None
 
     @property
     def conversation_id(self) -> str | None:
-        return self._conversation_id
+        return self._session_id
 
     def reset_conversation(self) -> None:
-        """Clear saved conversation ID so the next turn starts a fresh `agy` thread."""
-        self._conversation_id = None
+        """Clear saved session/thread ID so the next turn starts a fresh session."""
+        self._session_id = None
 
     def _build_command(self, user_text: str) -> list[str]:
-        if not self._binary_path:
-            raise FileNotFoundError("Antigravity CLI (`agy`) binary not found")
+        raise NotImplementedError
 
-        prompt = user_text.strip()
-        if self._conversation_id is None and self._system_prompt:
-            prompt = f"[System Instructions]\n{self._system_prompt}\n\n[User]\n{prompt}"
-
-        cmd: list[str] = [
-            self._binary_path,
-            "-p",
-            prompt,
-            "--output-format",
-            "stream-json",
-            "--disable-slash-commands",
-            "--print-timeout",
-            f"{int(self._timeout_secs)}s",
-        ]
-        if self._continue_session and self._conversation_id:
-            cmd.extend(["--conversation", self._conversation_id])
-        if self._model:
-            cmd.extend(["--model", self._model])
-        if self._effort:
-            cmd.extend(["--effort", self._effort])
-        if self._mode in ("accept-edits", "auto", "plan"):
-            cmd.extend(["--mode", self._mode])
-        if self._dangerously_skip_permissions:
-            cmd.append("--dangerously-skip-permissions")
-        return cmd
+    async def _handle_stream_event(
+        self, event: dict[str, Any], state: dict[str, Any]
+    ) -> None:
+        raise NotImplementedError
 
     async def _terminate_active_proc(self) -> None:
         proc = self._active_proc
@@ -310,7 +390,26 @@ class AgyLLMService(LLMService):
                 return standard_message_text(msg).strip()
         return ""
 
-    async def _run_agy_turn(self, user_text: str) -> None:
+    async def _emit_text(self, text: str, state: dict[str, Any]) -> None:
+        if text:
+            state["streamed_any"] = True
+            await self.push_frame(LLMTextFrame(text=text))
+
+    async def _emit_tool_activity(
+        self, phase: str, tool: str, summary: str
+    ) -> None:
+        await self.push_frame(
+            RTVIServerMessageFrame(
+                data={
+                    "kind": "tool_activity",
+                    "phase": phase,
+                    "tool": tool,
+                    "summary": summary,
+                }
+            )
+        )
+
+    async def _run_cli_turn(self, user_text: str) -> None:
         cmd = self._build_command(user_text)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -319,7 +418,7 @@ class AgyLLMService(LLMService):
             stderr=asyncio.subprocess.PIPE,
         )
         self._active_proc = proc
-        streamed_any = False
+        state: dict[str, Any] = {"streamed_any": False}
 
         try:
             assert proc.stdout is not None
@@ -337,59 +436,19 @@ class AgyLLMService(LLMService):
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-
-                ev_type = event.get("event")
-                if ev_type == "init":
-                    cid = event.get("conversation_id")
-                    if cid:
-                        self._conversation_id = str(cid)
-                elif ev_type == "step_update":
-                    step = event.get("step_update") or {}
-                    step_type = str(step.get("step_type") or "")
-                    state = str(step.get("state") or "")
-                    if step_type == "agent_response":
-                        delta = step.get("text_delta") or ""
-                        if delta:
-                            streamed_any = True
-                            await self.push_frame(LLMTextFrame(text=delta))
-                    elif step_type not in ("", "user_input", "agent_response"):
-                        await self.push_frame(
-                            RTVIServerMessageFrame(
-                                data={
-                                    "kind": "tool_activity",
-                                    "phase": "done" if state.upper() == "DONE" else "start",
-                                    "tool": step_type,
-                                    "summary": f"AGY {step_type} ({state.lower() or 'running'})",
-                                }
-                            )
-                        )
-                elif ev_type == "result":
-                    res = event.get("result") or {}
-                    cid = res.get("conversation_id") or event.get("conversation_id")
-                    if cid:
-                        self._conversation_id = str(cid)
-                    if not streamed_any and res.get("response"):
-                        streamed_any = True
-                        await self.push_frame(LLMTextFrame(text=str(res["response"])))
-                    await self.push_frame(
-                        RTVIServerMessageFrame(
-                            data={
-                                "kind": "agy_usage",
-                                "conversation_id": self._conversation_id,
-                                "duration_seconds": res.get("duration_seconds"),
-                                "usage": res.get("usage") or {},
-                            }
-                        )
-                    )
+                if isinstance(event, dict):
+                    await self._handle_stream_event(event, state)
 
             rc = await proc.wait()
-            if rc != 0 and not streamed_any:
+            if rc != 0 and not state["streamed_any"]:
                 stderr_text = ""
                 if proc.stderr:
                     stderr_text = strip_ansi_and_spinners(
                         (await proc.stderr.read()).decode("utf-8", errors="replace")
                     )
-                raise RuntimeError(stderr_text or f"agy exited with status {rc}")
+                raise RuntimeError(
+                    stderr_text or f"{self._provider_label} exited with status {rc}"
+                )
         finally:
             self._active_proc = None
 
@@ -408,13 +467,371 @@ class AgyLLMService(LLMService):
             await self.push_frame(LLMFullResponseStartFrame())
             await self.start_processing_metrics()
             try:
-                await self._run_agy_turn(user_text)
+                await self._run_cli_turn(user_text)
             except Exception as exc:
-                logger.exception(f"AgyLLMService turn failed: {exc}")
-                await self.push_error(error_msg=f"AGY execution error: {exc}", exception=exc)
+                logger.exception(f"{self.__class__.__name__} turn failed: {exc}")
+                await self.push_error(
+                    error_msg=f"{self._provider_label} execution error: {exc}",
+                    exception=exc,
+                )
             finally:
                 await self.stop_processing_metrics()
                 await self.push_frame(LLMFullResponseEndFrame())
             return
 
         await self.push_frame(frame, direction)
+
+
+class AgyLLMService(SubprocessCLILLMService):
+    """LLMService backed by headless `agy -p ... --output-format stream-json`."""
+
+    _provider_label = "AGY"
+
+    def __init__(
+        self,
+        *,
+        workspace_dir: Path | str,
+        system_prompt: str,
+        model: str = "",
+        effort: str = "",
+        mode: str = "accept-edits",
+        timeout_secs: float = 180.0,
+        continue_session: bool = True,
+        dangerously_skip_permissions: bool = False,
+        binary_path: str | None = None,
+        **kwargs,
+    ):
+        super().__init__(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt,
+            model=model,
+            timeout_secs=timeout_secs,
+            continue_session=continue_session,
+            binary_path=binary_path or resolve_agy_binary(),
+            **kwargs,
+        )
+        self._effort = (effort or "").strip()
+        self._mode = (mode or "accept-edits").strip()
+        self._dangerously_skip_permissions = bool(dangerously_skip_permissions)
+
+    @property
+    def _conversation_id(self) -> str | None:
+        return self._session_id
+
+    @_conversation_id.setter
+    def _conversation_id(self, value: str | None) -> None:
+        self._session_id = value
+
+    def _build_command(self, user_text: str) -> list[str]:
+        if not self._binary_path:
+            raise FileNotFoundError("Antigravity CLI (`agy`) binary not found")
+
+        prompt = user_text.strip()
+        if self._session_id is None and self._system_prompt:
+            prompt = f"[System Instructions]\n{self._system_prompt}\n\n[User]\n{prompt}"
+
+        cmd: list[str] = [
+            self._binary_path,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{int(self._timeout_secs)}s",
+        ]
+        if self._continue_session and self._session_id:
+            cmd.extend(["--conversation", self._session_id])
+        if self._model:
+            cmd.extend(["--model", self._model])
+        if self._effort:
+            cmd.extend(["--effort", self._effort])
+        if self._mode in ("accept-edits", "auto", "plan"):
+            cmd.extend(["--mode", self._mode])
+        if self._dangerously_skip_permissions:
+            cmd.append("--dangerously-skip-permissions")
+        return cmd
+
+    async def _run_agy_turn(self, user_text: str) -> None:
+        await self._run_cli_turn(user_text)
+
+    async def _handle_stream_event(
+        self, event: dict[str, Any], state: dict[str, Any]
+    ) -> None:
+        ev_type = event.get("event")
+        if ev_type == "init":
+            cid = event.get("conversation_id")
+            if cid:
+                self._session_id = str(cid)
+        elif ev_type == "step_update":
+            step = event.get("step_update") or {}
+            step_type = str(step.get("step_type") or "")
+            state_str = str(step.get("state") or "")
+            if step_type == "agent_response":
+                delta = step.get("text_delta") or ""
+                if delta:
+                    await self._emit_text(str(delta), state)
+            elif step_type not in ("", "user_input", "agent_response"):
+                await self._emit_tool_activity(
+                    "done" if state_str.upper() == "DONE" else "start",
+                    step_type,
+                    f"AGY {step_type} ({state_str.lower() or 'running'})",
+                )
+        elif ev_type == "result":
+            res = event.get("result") or {}
+            cid = res.get("conversation_id") or event.get("conversation_id")
+            if cid:
+                self._session_id = str(cid)
+            if not state["streamed_any"] and res.get("response"):
+                await self._emit_text(str(res["response"]), state)
+            await self.push_frame(
+                RTVIServerMessageFrame(
+                    data={
+                        "kind": "agy_usage",
+                        "conversation_id": self._session_id,
+                        "duration_seconds": res.get("duration_seconds"),
+                        "usage": res.get("usage") or {},
+                    }
+                )
+            )
+
+
+class ClaudeCodeLLMService(SubprocessCLILLMService):
+    """LLMService backed by headless `claude -p ... --output-format stream-json`."""
+
+    _provider_label = "Claude Code"
+
+    def __init__(
+        self,
+        *,
+        workspace_dir: Path | str,
+        system_prompt: str,
+        model: str = "",
+        permission_mode: str = "acceptEdits",
+        max_turns: int = 10,
+        timeout_secs: float = 180.0,
+        continue_session: bool = True,
+        dangerously_skip_permissions: bool = False,
+        binary_path: str | None = None,
+        **kwargs,
+    ):
+        super().__init__(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt,
+            model=model,
+            timeout_secs=timeout_secs,
+            continue_session=continue_session,
+            binary_path=binary_path or resolve_claude_binary(),
+            **kwargs,
+        )
+        self._permission_mode = (permission_mode or "acceptEdits").strip()
+        self._max_turns = max(1, int(max_turns))
+        self._dangerously_skip_permissions = bool(dangerously_skip_permissions)
+
+    def _build_command(self, user_text: str) -> list[str]:
+        if not self._binary_path:
+            raise FileNotFoundError(
+                "Claude Code CLI (`claude`) binary not found. "
+                "Install it externally if you have a Claude subscription or ANTHROPIC_API_KEY."
+            )
+
+        prompt = user_text.strip()
+        cmd: list[str] = [
+            self._binary_path,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]
+        if self._continue_session and self._session_id:
+            cmd.extend(["--resume", self._session_id])
+        elif self._system_prompt:
+            cmd.extend(["--append-system-prompt", self._system_prompt])
+        if self._model:
+            cmd.extend(["--model", self._model])
+        if self._dangerously_skip_permissions:
+            cmd.append("--dangerously-skip-permissions")
+        elif self._permission_mode in (
+            "default",
+            "acceptEdits",
+            "plan",
+            "dontAsk",
+            "bypassPermissions",
+        ):
+            cmd.extend(["--permission-mode", self._permission_mode])
+        if self._max_turns > 0:
+            cmd.extend(["--max-turns", str(self._max_turns)])
+        return cmd
+
+    async def _handle_stream_event(
+        self, event: dict[str, Any], state: dict[str, Any]
+    ) -> None:
+        ev_type = str(event.get("type") or "")
+        if ev_type == "system":
+            sid = event.get("session_id")
+            if sid:
+                self._session_id = str(sid)
+        elif ev_type == "stream_event":
+            inner = event.get("event") or {}
+            if inner.get("type") == "content_block_delta":
+                delta = inner.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    await self._emit_text(str(delta["text"]), state)
+        elif ev_type == "assistant":
+            msg = event.get("message") or {}
+            blocks = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use":
+                        tname = str(block.get("name") or "tool")
+                        await self._emit_tool_activity("start", tname, f"Claude {tname}")
+                    elif block.get("type") == "text" and block.get("text"):
+                        state.setdefault("assistant_fallback", []).append(str(block["text"]))
+        elif ev_type == "result":
+            sid = event.get("session_id")
+            if sid:
+                self._session_id = str(sid)
+            if event.get("is_error"):
+                raise RuntimeError(str(event.get("result") or "Claude Code error"))
+            if not state["streamed_any"]:
+                fallback = event.get("result") or "".join(state.get("assistant_fallback") or [])
+                if fallback:
+                    await self._emit_text(str(fallback), state)
+            dur_ms = event.get("duration_ms")
+            await self.push_frame(
+                RTVIServerMessageFrame(
+                    data={
+                        "kind": "cli_usage",
+                        "provider": "claude",
+                        "session_id": self._session_id,
+                        "duration_seconds": (
+                            round(float(dur_ms) / 1000.0, 2) if dur_ms is not None else None
+                        ),
+                        "total_cost_usd": event.get("total_cost_usd"),
+                        "usage": event.get("usage") or {},
+                    }
+                )
+            )
+
+
+class CodexLLMService(SubprocessCLILLMService):
+    """LLMService backed by headless `codex exec --json ...`."""
+
+    _provider_label = "Codex"
+
+    def __init__(
+        self,
+        *,
+        workspace_dir: Path | str,
+        system_prompt: str,
+        model: str = "",
+        sandbox: str = "workspace-write",
+        timeout_secs: float = 180.0,
+        continue_session: bool = True,
+        dangerously_bypass_sandbox: bool = False,
+        binary_path: str | None = None,
+        **kwargs,
+    ):
+        super().__init__(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt,
+            model=model,
+            timeout_secs=timeout_secs,
+            continue_session=continue_session,
+            binary_path=binary_path or resolve_codex_binary(),
+            **kwargs,
+        )
+        self._sandbox = (sandbox or "workspace-write").strip()
+        self._dangerously_bypass_sandbox = bool(dangerously_bypass_sandbox)
+
+    def _build_command(self, user_text: str) -> list[str]:
+        if not self._binary_path:
+            raise FileNotFoundError(
+                "OpenAI Codex CLI (`codex`) binary not found. "
+                "Install it externally if you have a Codex/OpenAI subscription or OPENAI_API_KEY."
+            )
+
+        prompt = user_text.strip()
+        resuming = bool(self._continue_session and self._session_id)
+        if not resuming and self._system_prompt:
+            prompt = f"[System Instructions]\n{self._system_prompt}\n\n[User]\n{prompt}"
+
+        if resuming:
+            cmd: list[str] = [
+                self._binary_path,
+                "exec",
+                "resume",
+                str(self._session_id),
+                "--json",
+                "--skip-git-repo-check",
+            ]
+        else:
+            cmd = [
+                self._binary_path,
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+            ]
+            if not self._dangerously_bypass_sandbox:
+                cmd.extend(["-a", "never"])
+                if self._sandbox in ("read-only", "workspace-write", "danger-full-access"):
+                    cmd.extend(["--sandbox", self._sandbox])
+
+        if self._dangerously_bypass_sandbox:
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        if self._model:
+            cmd.extend(["--model", self._model])
+
+        cmd.append(prompt)
+        return cmd
+
+    async def _handle_stream_event(
+        self, event: dict[str, Any], state: dict[str, Any]
+    ) -> None:
+        ev_type = str(event.get("type") or "")
+        if ev_type == "thread.started":
+            tid = event.get("thread_id")
+            if tid:
+                self._session_id = str(tid)
+        elif ev_type in ("item.started", "item.completed"):
+            item = event.get("item") or {}
+            itype = str(item.get("type") or "")
+            if ev_type == "item.started" and itype in (
+                "command_execution",
+                "file_change",
+                "mcp_tool_call",
+                "web_search",
+            ):
+                label = str(item.get("tool") or item.get("command") or itype)
+                await self._emit_tool_activity("start", itype, f"Codex {label[:60]}")
+            elif ev_type == "item.completed":
+                if itype == "agent_message" and item.get("text"):
+                    await self._emit_text(str(item["text"]), state)
+                elif itype in (
+                    "command_execution",
+                    "file_change",
+                    "mcp_tool_call",
+                    "web_search",
+                ):
+                    await self._emit_tool_activity("done", itype, f"Codex {itype} completed")
+        elif ev_type == "turn.completed":
+            await self.push_frame(
+                RTVIServerMessageFrame(
+                    data={
+                        "kind": "cli_usage",
+                        "provider": "codex",
+                        "session_id": self._session_id,
+                        "usage": event.get("usage") or {},
+                    }
+                )
+            )
+        elif ev_type in ("turn.failed", "error"):
+            err_obj = event.get("error")
+            msg = event.get("message") or (
+                err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "")
+            )
+            raise RuntimeError(msg or "Codex turn failed")

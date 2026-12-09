@@ -148,6 +148,25 @@
 
     <div id="modelTabs" class="model-tabs" role="tablist" aria-label="TTS Models"></div>
 
+    <div id="modelInfoBar" class="model-info-bar">
+      <div class="model-info-meta">
+        <span id="modelSizeBadge" class="voice-pill">~350 MB</span>
+        <span id="modelInstalledBadge" class="status-pill status-pill--neutral">Checking…</span>
+      </div>
+      <a id="modelCardLink" class="model-card-link" href="https://huggingface.co/xmanii/Ava-82M" target="_blank" rel="noopener noreferrer">Model Card ↗</a>
+    </div>
+
+    <div id="voiceDownloadBanner" class="model-download-banner" hidden>
+      <div class="model-download-copy">
+        <strong id="voiceDownloadTitle">Model not downloaded</strong>
+        <span id="voiceDownloadDesc" class="muted-label">Download this TTS model to preview &amp; activate its voices.</span>
+      </div>
+      <div class="check-row">
+        <button id="voiceDownloadBtn" type="button" class="drawer-btn drawer-btn--accent">Download Model</button>
+        <span id="voiceDownloadPill" class="status-pill status-pill--neutral" hidden></span>
+      </div>
+    </div>
+
     <div id="voiceGrid" class="voice-grid" role="list"></div>
   </section>
 
@@ -165,16 +184,19 @@
     <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
       <button type="button" class="settings-tab is-active" data-settings-tab="llm" role="tab" aria-selected="true">LLM Backend</button>
       <button type="button" class="settings-tab" data-settings-tab="mcp" role="tab" aria-selected="false">MCP Servers</button>
+      <button type="button" class="settings-tab" data-settings-tab="models" role="tab" aria-selected="false">Models</button>
       <button type="button" class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">Harness &amp; Memory</button>
     </div>
 
     <div class="settings-body">
       <!-- Tab 1: LLM Backend -->
       <div class="settings-panel" data-settings-panel="llm">
-        <div class="provider-switch" role="radiogroup" aria-label="LLM Provider">
+        <div class="provider-switch provider-switch--five" role="radiogroup" aria-label="LLM Provider">
           <button type="button" class="provider-pill is-active" data-provider="local">Local Server</button>
           <button type="button" class="provider-pill" data-provider="custom">Custom API</button>
           <button type="button" class="provider-pill" data-provider="agy">Antigravity (AGY)</button>
+          <button type="button" class="provider-pill" data-provider="claude">Claude Code</button>
+          <button type="button" class="provider-pill" data-provider="codex">Codex</button>
         </div>
 
         <div id="llmPanelLocal" class="subpanel">
@@ -287,13 +309,87 @@
             <label class="toggle-item"><input id="agySkipPermissions" type="checkbox" /> Pass <code>--dangerously-skip-permissions</code></label>
           </div>
         </div>
+
+        <div id="llmPanelClaude" class="subpanel" hidden>
+          <div class="check-row">
+            <button id="checkClaudeBtn" type="button" class="drawer-btn drawer-btn--accent">Check Claude CLI Auth</button>
+            <span id="claudeAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
+          </div>
+          <p class="muted-label">Optional headless CLI harness (<code>claude -p</code>). Not bundled — install Claude Code separately if you have a subscription or <code>ANTHROPIC_API_KEY</code>.</p>
+          <div class="field-grid">
+            <label class="field-label">
+              <span>Claude Model (blank = default)</span>
+              <input id="claudeModelInput" type="text" class="field-input" placeholder="sonnet, opus, or haiku" />
+            </label>
+            <label class="field-label">
+              <span>Permission Mode</span>
+              <select id="claudePermissionModeSelect" class="field-input">
+                <option value="acceptEdits">acceptEdits</option>
+                <option value="default">default</option>
+                <option value="plan">plan</option>
+                <option value="dontAsk">dontAsk</option>
+                <option value="bypassPermissions">bypassPermissions</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Max Turns</span>
+              <input id="claudeMaxTurns" type="number" min="1" max="50" class="field-input" />
+            </label>
+            <label class="field-label">
+              <span>Turn Timeout (sec)</span>
+              <input id="claudeTimeoutSecs" type="number" min="15" max="900" class="field-input" />
+            </label>
+            <label class="field-label field-label--full">
+              <span>Workspace Directory</span>
+              <input id="claudeWorkspaceDir" type="text" class="field-input" />
+            </label>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-item"><input id="claudeContinueSession" type="checkbox" /> Resume Claude session across turns (<code>--resume</code>)</label>
+            <label class="toggle-item"><input id="claudeSkipPermissions" type="checkbox" /> Pass <code>--dangerously-skip-permissions</code></label>
+          </div>
+        </div>
+
+        <div id="llmPanelCodex" class="subpanel" hidden>
+          <div class="check-row">
+            <button id="checkCodexBtn" type="button" class="drawer-btn drawer-btn--accent">Check Codex CLI Auth</button>
+            <span id="codexAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
+          </div>
+          <p class="muted-label">Optional headless CLI harness (<code>codex exec --json</code>). Not bundled — install OpenAI Codex CLI separately if you have a Codex account or <code>OPENAI_API_KEY</code>.</p>
+          <div class="field-grid">
+            <label class="field-label">
+              <span>Codex Model (blank = default)</span>
+              <input id="codexModelInput" type="text" class="field-input" placeholder="gpt-5-codex, o3, or blank" />
+            </label>
+            <label class="field-label">
+              <span>Sandbox Policy</span>
+              <select id="codexSandboxSelect" class="field-input">
+                <option value="workspace-write">workspace-write</option>
+                <option value="read-only">read-only</option>
+                <option value="danger-full-access">danger-full-access</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Turn Timeout (sec)</span>
+              <input id="codexTimeoutSecs" type="number" min="15" max="900" class="field-input" />
+            </label>
+            <label class="field-label">
+              <span>Workspace Directory</span>
+              <input id="codexWorkspaceDir" type="text" class="field-input" />
+            </label>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-item"><input id="codexContinueSession" type="checkbox" /> Resume Codex thread across turns</label>
+            <label class="toggle-item"><input id="codexBypassSandbox" type="checkbox" /> Pass <code>--dangerously-bypass-approvals-and-sandbox</code></label>
+          </div>
+        </div>
       </div>
 
       <!-- Tab 2: MCP Servers -->
       <div class="settings-panel" data-settings-panel="mcp" hidden>
         <div class="mcp-preset-row">
           <span class="muted-label">Quick Presets:</span>
-          <button type="button" id="presetNeuralSearchBtn" class="drawer-btn">Neural-Agent Search HTTP</button>
+          <button type="button" id="presetNeuralSearchBtn" class="drawer-btn">Siftdog Search MCP (Bundled)</button>
           <button type="button" id="presetDuckDuckGoBtn" class="drawer-btn">DuckDuckGo Stdio</button>
         </div>
 
@@ -342,7 +438,16 @@
         </div>
       </div>
 
-      <!-- Tab 3: Harness & Memory -->
+      <!-- Tab 3: Models & Downloads -->
+      <div class="settings-panel" data-settings-panel="models" hidden>
+        <div class="check-row" style="justify-content: space-between;">
+          <span id="modelsManagerSummary" class="muted-label">Manage downloaded ASR &amp; TTS models</span>
+          <button id="openSetupWizardBtn" type="button" class="drawer-btn drawer-btn--accent">Open Setup Wizard</button>
+        </div>
+        <div id="settingsModelsList" class="models-manager-list"></div>
+      </div>
+
+      <!-- Tab 4: Harness & Memory -->
       <div class="settings-panel" data-settings-panel="harness" hidden>
         <div class="field-grid">
           <label class="field-label field-label--full">
@@ -375,6 +480,76 @@
       <span id="settingsSaveStatus" class="status-pill status-pill--neutral">Saved settings loaded</span>
       <div class="settings-footer-actions">
         <button id="saveSettingsBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; Apply</button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- First-Run Interactive Setup Wizard Modal -->
+  <div id="setupBackdrop" class="modal-backdrop" hidden></div>
+  <section id="setupModal" class="voice-modal settings-modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="setupModalTitle" hidden>
+    <header class="voice-modal-header">
+      <div>
+        <h2 id="setupModalTitle">Welcome to Live Voice AI — Setup</h2>
+        <p class="voice-modal-subtitle">Select your language, download only the models you want, and pick an LLM backend</p>
+      </div>
+      <button id="closeSetupBtn" type="button" class="drawer-btn" aria-label="Close setup">✕</button>
+    </header>
+
+    <div class="settings-body">
+      <div class="subpanel">
+        <h3>1. Choose Voice Language</h3>
+        <div class="provider-switch" role="radiogroup" aria-label="Setup Language">
+          <button type="button" id="setupLangFa" class="provider-pill is-active" data-setup-lang="fa">Persian (FA)</button>
+          <button type="button" id="setupLangEn" class="provider-pill" data-setup-lang="en">English (EN)</button>
+          <button type="button" id="setupLangBoth" class="provider-pill" data-setup-lang="both">Both (FA + EN)</button>
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>2. Speech Recognition (ASR) Models</h3>
+        <div id="setupAsrList" class="setup-model-grid"></div>
+      </div>
+
+      <div class="subpanel">
+        <h3>3. Text-to-Speech (TTS) Models</h3>
+        <div id="setupTtsList" class="setup-model-grid"></div>
+      </div>
+
+      <div class="subpanel">
+        <h3>4. LLM Backend &amp; Search MCP</h3>
+        <div class="field-grid">
+          <label class="field-label field-label--full">
+            <span>LLM Provider</span>
+            <select id="setupProviderSelect" class="field-input">
+              <option value="local">Local OpenAI-compatible Server (llama.cpp / vLLM / Ollama)</option>
+              <option value="custom">Custom OpenAI-compatible API (Base URL + Key)</option>
+              <option value="agy">Antigravity CLI (agy headless)</option>
+              <option value="claude">Claude Code CLI (claude headless — bring your own install)</option>
+              <option value="codex">OpenAI Codex CLI (codex headless — bring your own install)</option>
+            </select>
+          </label>
+          <label id="setupBaseUrlRow" class="field-label">
+            <span>Base URL</span>
+            <input id="setupBaseUrl" type="url" class="field-input" placeholder="http://host.docker.internal:8888/v1" />
+          </label>
+          <label id="setupModelRow" class="field-label">
+            <span>Model ID (optional for CLI)</span>
+            <input id="setupModel" type="text" class="field-input" placeholder="e.g. gpt-4o-mini or gemma-4" />
+          </label>
+          <label id="setupApiKeyRow" class="field-label field-label--full">
+            <span>API Key (optional)</span>
+            <input id="setupApiKey" type="password" class="field-input" placeholder="sk-..." autocomplete="off" />
+          </label>
+        </div>
+        <p id="setupCliHint" class="muted-label" hidden></p>
+        <label class="toggle-item"><input id="setupEnableSiftdog" type="checkbox" checked /> Enable bundled Siftdog + SearXNG Search MCP server</label>
+      </div>
+    </div>
+
+    <footer class="settings-footer">
+      <span id="setupStatusText" class="status-pill status-pill--neutral">Select models and click Save &amp; Download</span>
+      <div class="settings-footer-actions">
+        <button id="setupSubmitBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; Download Selected</button>
       </div>
     </footer>
   </section>

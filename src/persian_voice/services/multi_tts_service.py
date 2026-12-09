@@ -1,4 +1,4 @@
-"""Pipecat TTSService routing synthesis to the selected Persian or English TTS engine."""
+"""TTSService routing synthesis to the selected Persian or English TTS engine."""
 
 from __future__ import annotations
 

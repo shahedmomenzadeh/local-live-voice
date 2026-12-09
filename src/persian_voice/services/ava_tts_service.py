@@ -1,4 +1,4 @@
-"""Custom Pipecat TTSService backed by xmanii/Ava-82M (24 kHz Persian Kokoro)."""
+"""Custom TTSService backed by xmanii/Ava-82M (24 kHz Persian Kokoro)."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ class AvaTTSService(TTSService):
         if not clean_text:
             return
 
-        # When called inside a running Pipecat pipeline, TTSService opens/closes
+        # When called inside a running audio pipeline, TTSService opens/closes
         # the audio context with TTSStartedFrame/TTSStoppedFrame across the turn.
         # When invoked directly (e.g. smoke tests), emit the full frame sequence.
         standalone = not self.audio_context_available(context_id)

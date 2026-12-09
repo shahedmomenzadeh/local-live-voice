@@ -181,7 +181,7 @@ async def build_harness_tools(
     *,
     mcp_tools_override: list[dict[str, Any]] | None = None,
 ) -> list[FunctionSchema]:
-    """Build Pipecat FunctionSchema tools for coding, web search/fetch, shell, memory, and MCP."""
+    """Build FunctionSchema tools for coding, web search/fetch, shell, memory, and MCP."""
     harness = settings.get("harness") or {}
     if not harness.get("enabled", True):
         return []

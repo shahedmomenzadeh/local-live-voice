@@ -49,6 +49,9 @@ class TTSModelSpec:
     params_label: str
     voices: tuple[VoiceInfo, ...]
     languages: tuple[str, ...] = ("fa",)
+    repo_id: str = ""
+    model_card_url: str = ""
+    size_label: str = ""
 
 
 TTS_CATALOG: tuple[TTSModelSpec, ...] = (
@@ -58,6 +61,9 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         short_name="Ava 82M",
         description="High-expressiveness Persian Kokoro 82M with Homo-GE2PE",
         params_label="82M · GPU/CPU",
+        repo_id="xmanii/Ava-82M",
+        model_card_url="https://huggingface.co/xmanii/Ava-82M",
+        size_label="~350 MB",
         voices=(
             VoiceInfo(
                 id="ava",
@@ -77,6 +83,9 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         description="Ultra-fast bilingual Persian + English ONNX synthesizer",
         params_label="8.2M · ONNX",
         languages=("fa", "en"),
+        repo_id="mehdi-hf/tiny-ava",
+        model_card_url="https://huggingface.co/mehdi-hf/tiny-ava",
+        size_label="~90 MB (+G2P)",
         voices=(
             VoiceInfo(
                 id="parisa",
@@ -122,6 +131,9 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         short_name="Tiny-Voca",
         description="Lightweight multi-speaker Persian model with male & female voices",
         params_label="4.5M · PyTorch",
+        repo_id="oddadmix/tiny-voca-persian",
+        model_card_url="https://huggingface.co/oddadmix/tiny-voca-persian",
+        size_label="~80 MB (+G2P)",
         voices=(
             VoiceInfo(
                 id="fa_female",
@@ -149,6 +161,9 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         short_name="Gooya v2",
         description="Contextual GrainSpeech + HiFi-GAN vocoder trained for Persian",
         params_label="9.4M · HiFi-GAN",
+        repo_id="Reza2kn/Gooya-RizehPizeh-v2-exp",
+        model_card_url="https://huggingface.co/Reza2kn/Gooya-RizehPizeh-v2-exp",
+        size_label="~120 MB",
         voices=(
             VoiceInfo(
                 id="gooya",
@@ -168,6 +183,9 @@ TTS_CATALOG: tuple[TTSModelSpec, ...] = (
         description="Expressive 82M English neural TTS with US & British voices",
         params_label="82M · EN US/UK",
         languages=("en",),
+        repo_id="hexgrad/Kokoro-82M",
+        model_card_url="https://huggingface.co/hexgrad/Kokoro-82M",
+        size_label="~330 MB",
         voices=(
             VoiceInfo(
                 id="af_heart",
@@ -921,6 +939,10 @@ class TTSRegistry:
         self._listeners: set = set()
 
     @property
+    def project_root(self) -> Path:
+        return self._project_root
+
+    @property
     def active_model_id(self) -> str:
         with self._lock:
             return self._active_model_id
@@ -991,7 +1013,13 @@ class TTSRegistry:
         return wav_path
 
     def serialize_catalog(self) -> dict:
-        """Serialize the full TTS catalog and current selection for the UI."""
+        """Serialize the full TTS catalog, installation state, and model card links for the UI."""
+        from persian_voice.services.model_manager import (
+            get_model_manager,
+            is_tts_model_installed,
+        )
+
+        mgr = get_model_manager(self._project_root)
         with self._lock:
             active_model = self._active_model_id
             active_voice = self._active_voice_id
@@ -1006,6 +1034,11 @@ class TTSRegistry:
                     "description": spec.description,
                     "params_label": spec.params_label,
                     "languages": list(spec.languages),
+                    "repo_id": spec.repo_id,
+                    "model_card_url": spec.model_card_url,
+                    "size_label": spec.size_label,
+                    "installed": is_tts_model_installed(self._project_root, spec.id),
+                    "download": mgr.get_item_status("tts", spec.id),
                     "voices": [
                         {
                             "id": v.id,

@@ -1,0 +1,43 @@
+services:
+  searxng:
+    image: searxng/searxng:latest
+    volumes:
+      - ./services/siftdog/docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me}
+    restart: unless-stopped
+
+  siftdog:
+    build: ./services/siftdog
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SEARXNG_URL: http://searxng:8080
+      MCP_ALLOWED_HOSTS: siftdog,siftdog:*,localhost,localhost:*,127.0.0.1,127.0.0.1:*
+    depends_on:
+      - searxng
+    restart: unless-stopped
+
+  voice-app:
+    build: .
+    ports:
+      - "7860:7860"
+    depends_on:
+      - siftdog
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "7860"
+      SIFTDOG_MCP_URL: http://siftdog:8000/mcp
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8888/v1}
+    volumes:
+      - ./models:/app/models
+      - ./.cache:/app/.cache
+    restart: unless-stopped

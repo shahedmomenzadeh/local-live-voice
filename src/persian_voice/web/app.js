@@ -265,8 +265,22 @@ class VoiceClient {
     this.closeVoiceBtn = document.getElementById("closeVoiceBtn");
     this.modelTabs = document.getElementById("modelTabs");
     this.modelSubtitle = document.getElementById("modelSubtitle");
+    this.modelSizeBadge = document.getElementById("modelSizeBadge");
+    this.modelInstalledBadge = document.getElementById("modelInstalledBadge");
+    this.modelCardLink = document.getElementById("modelCardLink");
+    this.voiceDownloadBanner = document.getElementById("voiceDownloadBanner");
+    this.voiceDownloadTitle = document.getElementById("voiceDownloadTitle");
+    this.voiceDownloadDesc = document.getElementById("voiceDownloadDesc");
+    this.voiceDownloadBtn = document.getElementById("voiceDownloadBtn");
+    this.voiceDownloadPill = document.getElementById("voiceDownloadPill");
     this.voiceGrid = document.getElementById("voiceGrid");
     this.sampleAudio = document.getElementById("sampleAudio");
+
+    this.setupModal = document.getElementById("setupModal");
+    this.setupBackdrop = document.getElementById("setupBackdrop");
+    this.closeSetupBtn = document.getElementById("closeSetupBtn");
+    this.setupSubmitBtn = document.getElementById("setupSubmitBtn");
+    this.setupStatusText = document.getElementById("setupStatusText");
 
     this.toolStatusPill = document.getElementById("toolStatusPill");
     this.toolStatusText = document.getElementById("toolStatusText");
@@ -315,6 +329,9 @@ class VoiceClient {
     this.lastUserInputAt = 0;
 
     this.catalog = [];
+    this.modelsStatus = { asr: [], tts: [], any_downloading: false, setup_completed: true };
+    this.modelPollTimer = null;
+    this.setupLanguageMode = "fa";
     this.activeLanguage = "fa";
     this.activeModelId = "ava-82m";
     this.activeVoiceId = "ava";
@@ -332,6 +349,7 @@ class VoiceClient {
     this._bindEvents();
     this._setUiState("idle");
     this._loadTtsCatalog();
+    this._loadModelsStatus({ autoOpenSetup: true });
     this._loadSettings();
   }
 
@@ -373,9 +391,19 @@ class VoiceClient {
     });
 
     this._bindSettingsEvents();
+    this._bindSetupEvents();
+
+    if (this.voiceDownloadBtn) {
+      this.voiceDownloadBtn.addEventListener("click", () => {
+        if (this.viewedModelId) {
+          this._triggerDownload([], [this.viewedModelId]);
+        }
+      });
+    }
 
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (this.setupModal && !this.setupModal.hidden) this.toggleSetupModal(false);
         if (!this.voiceModal.hidden) this.toggleVoiceModal(false);
         if (!this.settingsModal.hidden) this.toggleSettingsModal(false);
         if (this.logDrawer.classList.contains("is-open")) this.toggleLogDrawer(false);
@@ -522,7 +550,7 @@ class VoiceClient {
 
       const nameEl = document.createElement("span");
       nameEl.className = "model-tab-name";
-      nameEl.textContent = model.short_name;
+      nameEl.textContent = `${model.installed === false ? "↓ " : ""}${model.short_name}`;
 
       const metaEl = document.createElement("span");
       metaEl.className = "model-tab-meta";
@@ -540,6 +568,44 @@ class VoiceClient {
     const viewed = this._findModel(this.viewedModelId);
     if (viewed) {
       this.modelSubtitle.textContent = viewed.description;
+      if (this.modelSizeBadge) {
+        this.modelSizeBadge.textContent = viewed.size_label || viewed.params_label;
+      }
+      if (this.modelCardLink) {
+        this.modelCardLink.href = viewed.model_card_url || "#";
+        this.modelCardLink.hidden = !viewed.model_card_url;
+      }
+      const dl = viewed.download || {};
+      const installed = viewed.installed !== false;
+      const isBusy = dl.state === "queued" || dl.state === "downloading";
+      if (this.modelInstalledBadge) {
+        if (isBusy) {
+          this._setPill(this.modelInstalledBadge, "neutral", dl.message || "Downloading…");
+        } else if (installed) {
+          this._setPill(this.modelInstalledBadge, "ok", "Downloaded");
+        } else if (dl.state === "error") {
+          this._setPill(this.modelInstalledBadge, "err", dl.error || "Download failed");
+        } else {
+          this._setPill(this.modelInstalledBadge, "neutral", "Not downloaded");
+        }
+      }
+      if (this.voiceDownloadBanner) {
+        this.voiceDownloadBanner.hidden = installed;
+        if (!installed) {
+          this.voiceDownloadTitle.textContent = `${viewed.name} (${viewed.size_label || "download"})`;
+          this.voiceDownloadDesc.textContent = isBusy
+            ? (dl.message || "Downloading model weights…")
+            : "Download this model to unlock voice previews and live synthesis.";
+          this.voiceDownloadBtn.disabled = isBusy;
+          this.voiceDownloadBtn.textContent = isBusy ? "Downloading…" : `Download ${viewed.short_name}`;
+          if (dl.state === "error") {
+            this.voiceDownloadPill.hidden = false;
+            this._setPill(this.voiceDownloadPill, "err", dl.error || "Failed");
+          } else {
+            this.voiceDownloadPill.hidden = true;
+          }
+        }
+      }
     }
   }
 
@@ -547,6 +613,7 @@ class VoiceClient {
     const model = this._findModel(this.viewedModelId);
     this.voiceGrid.innerHTML = "";
     if (!model) return;
+    const isInstalled = model.installed !== false;
 
     for (const voice of this._visibleVoices(model)) {
       const key = `${model.id}::${voice.id}`;
@@ -557,8 +624,11 @@ class VoiceClient {
       const card = document.createElement("button");
       card.type = "button";
       card.role = "listitem";
-      card.className = `voice-card${isSelected ? " is-selected" : ""}${isPlaying ? " is-playing" : ""}`;
+      card.className = `voice-card${isSelected ? " is-selected" : ""}${isPlaying ? " is-playing" : ""}${!isInstalled ? " is-locked" : ""}`;
       card.style.setProperty("--voice-accent", voice.accent_color || "#38bdf8");
+      if (!isInstalled) {
+        card.disabled = true;
+      }
 
       const swatch = document.createElement("span");
       swatch.className = "voice-orb-swatch";
@@ -827,7 +897,17 @@ class VoiceClient {
       });
 
       if (!resp.ok) {
-        throw new Error(`Offer failed (${resp.status})`);
+        let detail = `Offer failed (${resp.status})`;
+        try {
+          const errJson = await resp.json();
+          if (errJson && errJson.detail) detail = errJson.detail;
+        } catch {
+          // ignore
+        }
+        if (resp.status === 409) {
+          this.toggleSetupModal(true);
+        }
+        throw new Error(detail);
       }
 
       const answer = await resp.json();
@@ -1015,6 +1095,11 @@ class VoiceClient {
       if (info) {
         this.addLog("system", `AGY turn completed (${info})`);
       }
+    } else if (data.kind === "cli_usage") {
+      const label = data.provider === "claude" ? "Claude Code" : data.provider === "codex" ? "Codex" : "CLI";
+      const dur = data.duration_seconds != null ? `${Number(data.duration_seconds).toFixed(1)}s` : "";
+      const info = [dur].filter(Boolean).join(" · ");
+      this.addLog("system", `${label} turn completed${info ? ` (${info})` : ""}`);
     }
   }
 
@@ -1083,6 +1168,12 @@ class VoiceClient {
     document.getElementById("checkLocalBtn").addEventListener("click", () => this._checkOpenAiProfile("local"));
     document.getElementById("checkCustomBtn").addEventListener("click", () => this._checkOpenAiProfile("custom"));
     document.getElementById("checkAgyBtn").addEventListener("click", () => this._checkAgyAuth());
+    document.getElementById("checkClaudeBtn").addEventListener("click", () => this._checkCliAuth("claude"));
+    document.getElementById("checkCodexBtn").addEventListener("click", () => this._checkCliAuth("codex"));
+    document.getElementById("openSetupWizardBtn").addEventListener("click", () => {
+      this.toggleSettingsModal(false);
+      this.toggleSetupModal(true);
+    });
 
     const transportSel = document.getElementById("mcpNewTransport");
     const syncTransportFields = () => {
@@ -1099,7 +1190,7 @@ class VoiceClient {
     document.getElementById("presetNeuralSearchBtn").addEventListener("click", () => {
       transportSel.value = "http";
       syncTransportFields();
-      document.getElementById("mcpNewName").value = "search";
+      document.getElementById("mcpNewName").value = "siftdog";
       document.getElementById("mcpNewUrl").value = "http://127.0.0.1:8000/mcp";
       document.getElementById("mcpNewHeaders").value = "";
     });
@@ -1144,21 +1235,24 @@ class VoiceClient {
     this.settingsBtn.setAttribute("aria-expanded", String(willOpen));
     if (willOpen) {
       this._loadSettings();
+      this._loadModelsStatus();
     }
   }
 
   _updateLlmBtnLabel() {
-    const names = { local: "Local", custom: "Custom", agy: "AGY" };
+    const names = { local: "Local", custom: "Custom", agy: "AGY", claude: "Claude", codex: "Codex" };
     this.llmBtnLabel.textContent = names[this.activeProvider] || "LLM";
   }
 
   _syncProviderPanels() {
-    for (const pBtn of document.querySelectorAll(".provider-pill")) {
+    for (const pBtn of document.querySelectorAll(".provider-pill[data-provider]")) {
       pBtn.classList.toggle("is-active", pBtn.dataset.provider === this.activeProvider);
     }
     document.getElementById("llmPanelLocal").hidden = this.activeProvider !== "local";
     document.getElementById("llmPanelCustom").hidden = this.activeProvider !== "custom";
     document.getElementById("llmPanelAgy").hidden = this.activeProvider !== "agy";
+    document.getElementById("llmPanelClaude").hidden = this.activeProvider !== "claude";
+    document.getElementById("llmPanelCodex").hidden = this.activeProvider !== "codex";
   }
 
   async _loadSettings() {
@@ -1212,6 +1306,23 @@ class VoiceClient {
       document.getElementById("agyWorkspaceDir").value = agy.workspace_dir || "";
       document.getElementById("agyContinueSession").checked = agy.continue_session !== false;
       document.getElementById("agySkipPermissions").checked = Boolean(agy.dangerously_skip_permissions);
+
+      const claude = llm.claude || {};
+      document.getElementById("claudeModelInput").value = claude.model || "";
+      document.getElementById("claudePermissionModeSelect").value = claude.permission_mode || "acceptEdits";
+      document.getElementById("claudeMaxTurns").value = claude.max_turns ?? 10;
+      document.getElementById("claudeTimeoutSecs").value = claude.timeout_secs ?? 180;
+      document.getElementById("claudeWorkspaceDir").value = claude.workspace_dir || "";
+      document.getElementById("claudeContinueSession").checked = claude.continue_session !== false;
+      document.getElementById("claudeSkipPermissions").checked = Boolean(claude.dangerously_skip_permissions);
+
+      const codex = llm.codex || {};
+      document.getElementById("codexModelInput").value = codex.model || "";
+      document.getElementById("codexSandboxSelect").value = codex.sandbox || "workspace-write";
+      document.getElementById("codexTimeoutSecs").value = codex.timeout_secs ?? 180;
+      document.getElementById("codexWorkspaceDir").value = codex.workspace_dir || "";
+      document.getElementById("codexContinueSession").checked = codex.continue_session !== false;
+      document.getElementById("codexBypassSandbox").checked = Boolean(codex.dangerously_bypass_sandbox);
 
       this.mcpServers = Array.isArray(s.mcp_servers) ? s.mcp_servers : [];
       this._renderMcpList();
@@ -1303,6 +1414,323 @@ class VoiceClient {
       }
     } catch (err) {
       this._setPill(badge, "err", err.message || "AGY check failed");
+    }
+  }
+
+  async _checkCliAuth(provider) {
+    const isClaude = provider === "claude";
+    const badge = document.getElementById(isClaude ? "claudeAuthBadge" : "codexAuthBadge");
+    const label = isClaude ? "Claude" : "Codex";
+    this._setPill(badge, "neutral", `Checking ${label}…`);
+    try {
+      const resp = await fetch(`/api/llm/${provider}/status`);
+      const res = await resp.json();
+      if (res.installed && res.authenticated) {
+        const ver = res.version ? ` · ${res.version}` : "";
+        this._setPill(badge, "ok", `Authenticated${ver}`);
+      } else {
+        this._setPill(badge, "err", res.error || "Not installed / not authenticated");
+      }
+    } catch (err) {
+      this._setPill(badge, "err", err.message || `${label} check failed`);
+    }
+  }
+
+  _bindSetupEvents() {
+    if (!this.setupModal) return;
+    this.closeSetupBtn.addEventListener("click", () => this.toggleSetupModal(false));
+    this.setupBackdrop.addEventListener("click", () => this.toggleSetupModal(false));
+
+    for (const btn of document.querySelectorAll("[data-setup-lang]")) {
+      btn.addEventListener("click", () => {
+        this.setupLanguageMode = btn.dataset.setupLang;
+        this._syncSetupLanguageDefaults();
+      });
+    }
+
+    const provSel = document.getElementById("setupProviderSelect");
+    const syncSetupProviderFields = () => {
+      const p = provSel.value;
+      const isUrl = p === "local" || p === "custom";
+      document.getElementById("setupBaseUrlRow").hidden = !isUrl;
+      document.getElementById("setupApiKeyRow").hidden = !isUrl;
+      const hint = document.getElementById("setupCliHint");
+      if (isUrl) {
+        hint.hidden = true;
+      } else if (p === "agy") {
+        hint.hidden = false;
+        hint.textContent = "Runs headless `agy -p`. Verify authentication anytime in Settings -> LLM Backend.";
+      } else if (p === "claude") {
+        hint.hidden = false;
+        hint.textContent = "Optional headless `claude -p`. Not installed by default — bring your own Claude subscription or ANTHROPIC_API_KEY.";
+      } else {
+        hint.hidden = false;
+        hint.textContent = "Optional headless `codex exec --json`. Not installed by default — bring your own Codex account or OPENAI_API_KEY.";
+      }
+    };
+    provSel.addEventListener("change", syncSetupProviderFields);
+    syncSetupProviderFields();
+
+    this.setupSubmitBtn.addEventListener("click", () => this._submitSetup());
+  }
+
+  toggleSetupModal(forceOpen) {
+    if (!this.setupModal) return;
+    const willOpen = typeof forceOpen === "boolean" ? forceOpen : this.setupModal.hidden;
+    this.setupModal.hidden = !willOpen;
+    this.setupBackdrop.hidden = !willOpen;
+    if (willOpen) {
+      this._loadModelsStatus();
+      this._syncSetupLanguageDefaults();
+    }
+  }
+
+  _syncSetupLanguageDefaults() {
+    for (const btn of document.querySelectorAll("[data-setup-lang]")) {
+      btn.classList.toggle("is-active", btn.dataset.setupLang === this.setupLanguageMode);
+    }
+    this._renderSetupModels();
+  }
+
+  async _loadModelsStatus({ autoOpenSetup = false } = {}) {
+    try {
+      const resp = await fetch("/api/models/status");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      this.modelsStatus = data;
+      this._renderSetupModels();
+      this._renderSettingsModelsTab();
+      await this._loadTtsCatalog();
+
+      if (autoOpenSetup && data.setup_completed === false && this.setupModal) {
+        this.toggleSetupModal(true);
+      }
+
+      if (data.any_downloading) {
+        this._ensureModelPolling();
+      } else if (this.modelPollTimer) {
+        clearInterval(this.modelPollTimer);
+        this.modelPollTimer = null;
+      }
+    } catch (err) {
+      console.warn("Failed to load model status:", err);
+    }
+  }
+
+  _ensureModelPolling() {
+    if (this.modelPollTimer) return;
+    this.modelPollTimer = setInterval(() => this._loadModelsStatus(), 1600);
+  }
+
+  async _triggerDownload(asrIds, ttsIds) {
+    try {
+      const resp = await fetch("/api/models/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ asr: asrIds, tts: ttsIds, generate_samples: true }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Download failed (${resp.status})`);
+      }
+      const data = await resp.json();
+      this.modelsStatus = data;
+      this._renderSetupModels();
+      this._renderSettingsModelsTab();
+      await this._loadTtsCatalog();
+      this._ensureModelPolling();
+      this.addLog("system", `Queued model download: ${[...asrIds, ...ttsIds].join(", ")}`);
+    } catch (err) {
+      this.addLog("error", `Model download error: ${err.message || err}`);
+    }
+  }
+
+  _buildModelCardRow(kind, item, { checkbox = false, defaultChecked = false } = {}) {
+    const card = document.createElement("div");
+    card.className = "setup-model-card";
+
+    const main = document.createElement(checkbox ? "label" : "div");
+    main.className = "setup-model-main";
+    if (checkbox) {
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.dataset.modelKind = kind;
+      chk.value = item.id;
+      chk.checked = defaultChecked;
+      main.appendChild(chk);
+    }
+
+    const copy = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "setup-model-title";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = item.name;
+    const sizePill = document.createElement("span");
+    sizePill.className = "voice-pill";
+    sizePill.textContent = item.size_label || item.params_label;
+    const langTag = Array.isArray(item.languages)
+      ? item.languages.map((l) => l.toUpperCase()).join("+")
+      : String(item.language || "").toUpperCase();
+    const langPill = document.createElement("span");
+    langPill.className = "voice-pill";
+    langPill.textContent = langTag;
+    title.append(nameSpan, langPill, sizePill);
+
+    const desc = document.createElement("div");
+    desc.className = "setup-model-desc";
+    const dl = item.download || {};
+    desc.textContent =
+      dl.state === "downloading" || dl.state === "queued"
+        ? dl.message || "Downloading…"
+        : dl.state === "error"
+          ? dl.error || "Download error"
+          : item.description;
+    copy.append(title, desc);
+    main.appendChild(copy);
+
+    const actions = document.createElement("div");
+    actions.className = "setup-model-actions";
+
+    if (item.model_card_url) {
+      const link = document.createElement("a");
+      link.href = item.model_card_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "model-card-link";
+      link.textContent = "Model Card ↗";
+      actions.appendChild(link);
+    }
+
+    const dlBusy = dl.state === "downloading" || dl.state === "queued";
+    const pill = document.createElement("span");
+    if (dlBusy) {
+      this._setPill(pill, "neutral", "Downloading…");
+    } else if (item.installed) {
+      this._setPill(pill, "ok", "Installed");
+    } else {
+      this._setPill(pill, dl.state === "error" ? "err" : "neutral", dl.state === "error" ? "Error" : "Not downloaded");
+    }
+    actions.appendChild(pill);
+
+    if (!checkbox && (!item.installed || dl.state === "error")) {
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "drawer-btn drawer-btn--accent";
+      dlBtn.disabled = dlBusy;
+      dlBtn.textContent = dlBusy ? "Working…" : "Download";
+      dlBtn.addEventListener("click", () => {
+        this._triggerDownload(kind === "asr" ? [item.id] : [], kind === "tts" ? [item.id] : []);
+      });
+      actions.appendChild(dlBtn);
+    }
+
+    card.append(main, actions);
+    return card;
+  }
+
+  _renderSetupModels() {
+    const asrEl = document.getElementById("setupAsrList");
+    const ttsEl = document.getElementById("setupTtsList");
+    if (!asrEl || !ttsEl) return;
+
+    const wantFa = this.setupLanguageMode === "fa" || this.setupLanguageMode === "both";
+    const wantEn = this.setupLanguageMode === "en" || this.setupLanguageMode === "both";
+
+    asrEl.innerHTML = "";
+    for (const item of this.modelsStatus.asr || []) {
+      const defaultOn =
+        item.installed ||
+        (wantFa && item.language === "fa") ||
+        (wantEn && item.language === "en");
+      asrEl.appendChild(this._buildModelCardRow("asr", item, { checkbox: true, defaultChecked: defaultOn }));
+    }
+
+    ttsEl.innerHTML = "";
+    for (const item of this.modelsStatus.tts || []) {
+      const defaultOn =
+        item.installed ||
+        (wantFa && item.id === "ava-82m") ||
+        (wantEn && item.id === "kokoro-82m");
+      ttsEl.appendChild(this._buildModelCardRow("tts", item, { checkbox: true, defaultChecked: defaultOn }));
+    }
+  }
+
+  _renderSettingsModelsTab() {
+    const container = document.getElementById("settingsModelsList");
+    const summary = document.getElementById("modelsManagerSummary");
+    if (!container) return;
+    container.innerHTML = "";
+
+    const asrList = this.modelsStatus.asr || [];
+    const ttsList = this.modelsStatus.tts || [];
+    const installedCount = [...asrList, ...ttsList].filter((m) => m.installed).length;
+    if (summary) {
+      summary.textContent = `${installedCount} / ${asrList.length + ttsList.length} models installed`;
+    }
+
+    for (const item of asrList) {
+      container.appendChild(this._buildModelCardRow("asr", item, { checkbox: false }));
+    }
+    for (const item of ttsList) {
+      container.appendChild(this._buildModelCardRow("tts", item, { checkbox: false }));
+    }
+  }
+
+  async _submitSetup() {
+    const asrIds = [...this.setupModal.querySelectorAll('input[data-model-kind="asr"]:checked')].map(
+      (el) => el.value
+    );
+    const ttsIds = [...this.setupModal.querySelectorAll('input[data-model-kind="tts"]:checked')].map(
+      (el) => el.value
+    );
+    const provider = document.getElementById("setupProviderSelect").value;
+    const baseUrl = document.getElementById("setupBaseUrl").value.trim();
+    const apiKey = document.getElementById("setupApiKey").value.trim();
+    const model = document.getElementById("setupModel").value.trim();
+    const enableSiftdog = document.getElementById("setupEnableSiftdog").checked;
+
+    const llmPayload = { provider };
+    if (provider === "local" || provider === "custom") {
+      llmPayload[provider] = {
+        ...(baseUrl ? { base_url: baseUrl } : {}),
+        ...(apiKey ? { api_key: apiKey } : {}),
+        ...(model ? { model } : {}),
+      };
+    } else if (model) {
+      llmPayload[provider] = { model };
+    }
+
+    this._setPill(this.setupStatusText, "neutral", "Saving & starting downloads…");
+    try {
+      const resp = await fetch("/api/setup/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          language: this.setupLanguageMode,
+          llm: llmPayload,
+          enable_siftdog: enableSiftdog,
+          asr_models: asrIds,
+          tts_models: ttsIds,
+          generate_samples: true,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Setup failed (${resp.status})`);
+      }
+      const data = await resp.json();
+      this.modelsStatus = data.models || this.modelsStatus;
+      this._renderSetupModels();
+      this._renderSettingsModelsTab();
+      await this._loadSettings();
+      await this._loadTtsCatalog();
+      if (this.modelsStatus.any_downloading) {
+        this._ensureModelPolling();
+        this._setPill(this.setupStatusText, "ok", "Downloads running — watch status above");
+      } else {
+        this._setPill(this.setupStatusText, "ok", "Setup saved and models ready");
+      }
+      this.addLog("system", "Setup configuration saved");
+    } catch (err) {
+      this._setPill(this.setupStatusText, "err", err.message || "Setup error");
     }
   }
 
@@ -1494,6 +1922,23 @@ class VoiceClient {
           workspace_dir: document.getElementById("agyWorkspaceDir").value.trim(),
           continue_session: document.getElementById("agyContinueSession").checked,
           dangerously_skip_permissions: document.getElementById("agySkipPermissions").checked,
+        },
+        claude: {
+          model: document.getElementById("claudeModelInput").value.trim(),
+          permission_mode: document.getElementById("claudePermissionModeSelect").value,
+          max_turns: Number(document.getElementById("claudeMaxTurns").value || 10),
+          timeout_secs: Number(document.getElementById("claudeTimeoutSecs").value || 180),
+          workspace_dir: document.getElementById("claudeWorkspaceDir").value.trim(),
+          continue_session: document.getElementById("claudeContinueSession").checked,
+          dangerously_skip_permissions: document.getElementById("claudeSkipPermissions").checked,
+        },
+        codex: {
+          model: document.getElementById("codexModelInput").value.trim(),
+          sandbox: document.getElementById("codexSandboxSelect").value,
+          timeout_secs: Number(document.getElementById("codexTimeoutSecs").value || 180),
+          workspace_dir: document.getElementById("codexWorkspaceDir").value.trim(),
+          continue_session: document.getElementById("codexContinueSession").checked,
+          dangerously_bypass_sandbox: document.getElementById("codexBypassSandbox").checked,
         },
       },
       mcp_servers: this.mcpServers,

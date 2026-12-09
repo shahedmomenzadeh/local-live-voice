@@ -135,8 +135,12 @@ class SettingsStore:
         return self._memory_dir
 
     def _default_data(self) -> dict[str, Any]:
+        from persian_voice.services.model_manager import has_any_installed_models
+
         cfg = PipelineConfig.from_env(reload_dotenv=False)
+        siftdog_url = os.environ.get("SIFTDOG_MCP_URL", "http://127.0.0.1:8000/mcp").strip()
         return {
+            "setup_completed": has_any_installed_models(self._project_root),
             "language": cfg.language,
             "tts_by_language": {
                 "fa": {"model": "ava-82m", "voice": "ava"},
@@ -171,8 +175,37 @@ class SettingsStore:
                     "continue_session": True,
                     "dangerously_skip_permissions": False,
                 },
+                "claude": {
+                    "model": "",
+                    "permission_mode": "acceptEdits",
+                    "max_turns": 10,
+                    "workspace_dir": str(self._project_root),
+                    "timeout_secs": 180,
+                    "continue_session": True,
+                    "dangerously_skip_permissions": False,
+                },
+                "codex": {
+                    "model": "",
+                    "sandbox": "workspace-write",
+                    "workspace_dir": str(self._project_root),
+                    "timeout_secs": 180,
+                    "continue_session": True,
+                    "dangerously_bypass_sandbox": False,
+                },
             },
-            "mcp_servers": [],
+            "mcp_servers": [
+                {
+                    "id": "mcp-siftdog-default",
+                    "name": "siftdog",
+                    "enabled": True,
+                    "transport": "http",
+                    "url": siftdog_url or "http://127.0.0.1:8000/mcp",
+                    "headers": {},
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                }
+            ],
             "harness": {
                 "enabled": True,
                 "workspace_dir": str(self._project_root),
@@ -187,6 +220,9 @@ class SettingsStore:
         base = self._default_data()
         if not isinstance(loaded, dict):
             return base
+
+        if "setup_completed" in loaded and loaded.get("setup_completed") is not None:
+            base["setup_completed"] = bool(loaded["setup_completed"])
 
         if "language" in loaded and loaded.get("language") is not None:
             base["language"] = normalize_language(
@@ -210,7 +246,7 @@ class SettingsStore:
         loaded_llm = loaded.get("llm")
         if isinstance(loaded_llm, dict):
             provider = str(loaded_llm.get("provider") or base["llm"]["provider"]).strip().lower()
-            if provider in ("local", "custom", "agy"):
+            if provider in ("local", "custom", "agy", "claude", "codex"):
                 base["llm"]["provider"] = provider
 
             for profile in ("local", "custom"):
@@ -229,20 +265,49 @@ class SettingsStore:
                         if key in src and src[key] is not None:
                             dst[key] = src[key]
 
-            agy_src = loaded_llm.get("agy")
-            if isinstance(agy_src, dict):
-                dst = base["llm"]["agy"]
-                for key in (
-                    "model",
-                    "effort",
-                    "mode",
-                    "workspace_dir",
-                    "timeout_secs",
-                    "continue_session",
-                    "dangerously_skip_permissions",
-                ):
-                    if key in agy_src and agy_src[key] is not None:
-                        dst[key] = agy_src[key]
+            for cli_profile, keys in (
+                (
+                    "agy",
+                    (
+                        "model",
+                        "effort",
+                        "mode",
+                        "workspace_dir",
+                        "timeout_secs",
+                        "continue_session",
+                        "dangerously_skip_permissions",
+                    ),
+                ),
+                (
+                    "claude",
+                    (
+                        "model",
+                        "permission_mode",
+                        "max_turns",
+                        "workspace_dir",
+                        "timeout_secs",
+                        "continue_session",
+                        "dangerously_skip_permissions",
+                    ),
+                ),
+                (
+                    "codex",
+                    (
+                        "model",
+                        "sandbox",
+                        "workspace_dir",
+                        "timeout_secs",
+                        "continue_session",
+                        "dangerously_bypass_sandbox",
+                    ),
+                ),
+            ):
+                cli_src = loaded_llm.get(cli_profile)
+                if isinstance(cli_src, dict):
+                    dst = base["llm"][cli_profile]
+                    for key in keys:
+                        if key in cli_src and cli_src[key] is not None:
+                            dst[key] = cli_src[key]
 
         if "mcp_servers" in loaded:
             base["mcp_servers"] = _normalize_mcp_servers(loaded["mcp_servers"])
@@ -367,6 +432,9 @@ class SettingsStore:
     def update(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Merge updates, preserve omitted/masked secrets, persist, and return public view."""
         with self._lock:
+            if "setup_completed" in payload and payload["setup_completed"] is not None:
+                self._data["setup_completed"] = bool(payload["setup_completed"])
+
             if "language" in payload and payload["language"] is not None:
                 raw_lang = str(payload["language"]).strip().lower()
                 if raw_lang in ("fa", "en"):
@@ -386,7 +454,13 @@ class SettingsStore:
             llm_in = payload.get("llm")
             if isinstance(llm_in, dict):
                 provider = llm_in.get("provider")
-                if isinstance(provider, str) and provider.strip().lower() in ("local", "custom", "agy"):
+                if isinstance(provider, str) and provider.strip().lower() in (
+                    "local",
+                    "custom",
+                    "agy",
+                    "claude",
+                    "codex",
+                ):
                     self._data["llm"]["provider"] = provider.strip().lower()
 
                 for profile in ("local", "custom"):
@@ -413,6 +487,46 @@ class SettingsStore:
                         dst["continue_session"] = bool(agy_in["continue_session"])
                     if "dangerously_skip_permissions" in agy_in and agy_in["dangerously_skip_permissions"] is not None:
                         dst["dangerously_skip_permissions"] = bool(agy_in["dangerously_skip_permissions"])
+
+                claude_in = llm_in.get("claude")
+                if isinstance(claude_in, dict):
+                    dst = self._data["llm"]["claude"]
+                    if "model" in claude_in and claude_in["model"] is not None:
+                        dst["model"] = str(claude_in["model"]).strip()
+                    if "permission_mode" in claude_in and claude_in["permission_mode"] is not None:
+                        pmode = str(claude_in["permission_mode"]).strip()
+                        if pmode in ("default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"):
+                            dst["permission_mode"] = pmode
+                    if "max_turns" in claude_in and claude_in["max_turns"] is not None:
+                        dst["max_turns"] = max(1, int(claude_in["max_turns"]))
+                    if "workspace_dir" in claude_in and claude_in["workspace_dir"] is not None:
+                        ws = str(claude_in["workspace_dir"]).strip()
+                        dst["workspace_dir"] = ws or str(self._project_root)
+                    if "timeout_secs" in claude_in and claude_in["timeout_secs"] is not None:
+                        dst["timeout_secs"] = max(15, int(claude_in["timeout_secs"]))
+                    if "continue_session" in claude_in and claude_in["continue_session"] is not None:
+                        dst["continue_session"] = bool(claude_in["continue_session"])
+                    if "dangerously_skip_permissions" in claude_in and claude_in["dangerously_skip_permissions"] is not None:
+                        dst["dangerously_skip_permissions"] = bool(claude_in["dangerously_skip_permissions"])
+
+                codex_in = llm_in.get("codex")
+                if isinstance(codex_in, dict):
+                    dst = self._data["llm"]["codex"]
+                    if "model" in codex_in and codex_in["model"] is not None:
+                        dst["model"] = str(codex_in["model"]).strip()
+                    if "sandbox" in codex_in and codex_in["sandbox"] is not None:
+                        sb = str(codex_in["sandbox"]).strip()
+                        if sb in ("read-only", "workspace-write", "danger-full-access"):
+                            dst["sandbox"] = sb
+                    if "workspace_dir" in codex_in and codex_in["workspace_dir"] is not None:
+                        ws = str(codex_in["workspace_dir"]).strip()
+                        dst["workspace_dir"] = ws or str(self._project_root)
+                    if "timeout_secs" in codex_in and codex_in["timeout_secs"] is not None:
+                        dst["timeout_secs"] = max(15, int(codex_in["timeout_secs"]))
+                    if "continue_session" in codex_in and codex_in["continue_session"] is not None:
+                        dst["continue_session"] = bool(codex_in["continue_session"])
+                    if "dangerously_bypass_sandbox" in codex_in and codex_in["dangerously_bypass_sandbox"] is not None:
+                        dst["dangerously_bypass_sandbox"] = bool(codex_in["dangerously_bypass_sandbox"])
 
             if "mcp_servers" in payload:
                 self._data["mcp_servers"] = _normalize_mcp_servers(

@@ -1,7 +1,7 @@
-# Project Specification: Local Persian Live Voice AI Pipeline
+# Project Specification: Bilingual Live Voice AI Pipeline
 
 ## 1. Objective
-Build a modular, low-latency, local Persian voice assistant using **Pipecat** (`pipecat-ai`) with the following stack:
+Build a modular, low-latency, local Persian/English voice assistant pipeline with the following stack:
 - **VAD:** Silero VAD (CPU)
 - **ASR (STT):** `Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx` (CPU, offline transducer via `sherpa-onnx`)
 - **LLM:** `unsloth/gemma-4-E2B-it-GGUF:UD-IQ3_XXS` served via a local OpenAI-compatible endpoint (Unsloth Studio / `llama.cpp`)
@@ -14,7 +14,7 @@ Build a modular, low-latency, local Persian voice assistant using **Pipecat** (`
 
 1. **Package Management (`uv` only):**
    - Use `uv` exclusively (`uv init`, `uv add`, `uv sync`, `uv run`). Do not use global `pip` or `conda`.
-   - Pin **Python 3.12** (`uv python pin 3.12`) because `pipecat-ai` supports Python 3.11–3.14 while `ava_tts` requires Python 3.11–3.13.
+   - Pin **Python 3.12** (`uv python pin 3.12`) because `ava_tts` requires Python 3.11–3.13.
 2. **Environment Variables:**
    - Create a `.env.example` and a `scripts/env.sh` (and load via `python-dotenv` at the very top of the entrypoint *before* importing `torch`, `transformers`, `huggingface_hub`, or `ava_tts`) that sets all cache paths relative to the project root:
      ```bash
@@ -52,11 +52,11 @@ Organize the workspace cleanly:
 │       ├── config.py               # Paths, sample rates, LLM URL, VAD thresholds
 │       ├── text_norm.py            # Persian text normalization & Markdown stripping
 │       ├── processors/
-│       │   └── persian_sanitizer.py # Custom Pipecat FrameProcessor
+│       │   └── persian_sanitizer.py # Custom FrameProcessor
 │       ├── services/
-│       │   ├── shenava_stt.py      # Custom Pipecat STTService (sherpa-onnx)
-│       │   └── ava_tts_service.py  # Custom Pipecat TTSService (xmanii/Ava-82M)
-│       └── pipeline.py             # Main Pipecat pipeline assembly & runner
+│       │   ├── shenava_stt.py      # Custom STTService (sherpa-onnx)
+│       │   └── ava_tts_service.py  # Custom TTSService (xmanii/Ava-82M)
+│       └── pipeline.py             # Main pipeline assembly & runner
 ├── pyproject.toml
 └── .env.example
 
@@ -70,7 +70,7 @@ Run all `uv` commands with `UV_CACHE_DIR="$PWD/.cache/uv"`:
 
 1. Initialize project and pin Python 3.12.
 2. Add core dependencies:
-* `pipecat-ai[silero,openai,webrtc]` (or `[silero,openai,local]` if using direct local mic/speaker audio)
+* Core audio, VAD, OpenAI, and WebRTC runtime dependencies in `pyproject.toml`
 * `sherpa-onnx`, `numpy`, `soundfile`, `python-dotenv`, `huggingface-hub`
 * `ava-tts` directly from the official wheel URL:
 `https://huggingface.co/xmanii/Ava-82M/resolve/main/ava_tts-0.2.0-py3-none-any.whl`
@@ -88,7 +88,7 @@ Run all `uv` commands with `UV_CACHE_DIR="$PWD/.cache/uv"`:
 
 ### A. Custom ASR: `ShenavaSTTService` (`src/persian_voice/services/shenava_stt.py`)
 
-* Subclass Pipecat's `SegmentedSTTService` (or `STTService` paired with Silero VAD utterance segmentation).
+* Subclass `SegmentedSTTService` (or `STTService` paired with Silero VAD utterance segmentation).
 * Load `sherpa_onnx.OfflineRecognizer.from_transducer(...)` on **CPU** using the `int8` files in `./models/asr/shenava-rizeh-v1.6/`:
 * `decoding_method="modified_beam_search"`, `max_active_paths=4`, `num_threads=2` (configurable).
 
@@ -135,7 +135,7 @@ Place this processor **between the LLM and the TTS service** to clean streamed `
 
 ### D. Custom TTS: `AvaTTSService` (`src/persian_voice/services/ava_tts_service.py`)
 
-* Subclass Pipecat's `TTSService`.
+* Subclass `TTSService`.
 * Load `Ava.from_pretrained("xmanii/Ava-82M")` **once** at startup and reuse the instance across all utterances.
 * Generate 24 kHz audio per flushed Persian clause in a worker thread (`asyncio.to_thread`), convert waveform to 16-bit PCM bytes (`sample_rate=24000`, `num_channels=1`), and yield `TTSStartedFrame`, `TTSAudioRawFrame` chunks, and `TTSStoppedFrame`.
 * Ensure transport output sample rate is configured for 24 kHz (or resampled cleanly to match the transport).
@@ -156,7 +156,7 @@ Place this processor **between the LLM and the TTS service** to clean streamed `
 
 ```
 
-*Note on verified specs used above: `pipecat-ai` supports Python 3.11–3.14 via `uv` with optional extras like `[silero,openai,webrtc]`, `xmanii/Ava-82M` (`ava_tts` v0.2.0) requires Python 3.11–3.13 and outputs 24 kHz audio using `Homo-GE2PE`, and `Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx` provides `int8` offline transducer weights (`encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`) for `sherpa_onnx.OfflineRecognizer.from_transducer`.*
+*Note on verified specs used above: Python 3.12 via `uv`, `xmanii/Ava-82M` (`ava_tts` v0.2.0) requires Python 3.11–3.13 and outputs 24 kHz audio using `Homo-GE2PE`, and `Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx` provides `int8` offline transducer weights (`encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`) for `sherpa_onnx.OfflineRecognizer.from_transducer`.*
 
 ```
 

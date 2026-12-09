@@ -1,4 +1,4 @@
-"""Custom Pipecat FrameProcessors for Persian voice pipelines."""
+"""Custom FrameProcessors for bilingual live voice pipelines."""
 
 from persian_voice.processors.persian_sanitizer import (
     ContextTrimProcessor,

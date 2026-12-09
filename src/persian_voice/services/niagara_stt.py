@@ -1,4 +1,4 @@
-"""Custom Pipecat STTService backed by abr-ai/niagara-84m-batch.en in-process on GPU/CPU."""
+"""Custom STTService backed by abr-ai/niagara-84m-batch.en in-process on GPU/CPU."""
 
 from __future__ import annotations
 

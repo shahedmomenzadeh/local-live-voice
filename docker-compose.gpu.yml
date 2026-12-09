@@ -1,0 +1,11 @@
+# Optional NVIDIA GPU overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+services:
+  voice-app:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,10 +1,10 @@
-"""Main Pipecat pipeline assembly and SmallWebRTC runner entrypoint."""
+"""Main voice pipeline assembly and SmallWebRTC runner entrypoint."""
 
 from __future__ import annotations
 
 from persian_voice.env_setup import setup_local_env
 
-# Must execute before importing torch, transformers, huggingface_hub, ava_tts, or pipecat.
+# Must execute before importing torch, transformers, huggingface_hub, ava_tts, or runtime audio libs.
 setup_local_env()
 
 import argparse  # noqa: E402
@@ -60,11 +60,21 @@ from persian_voice.processors.persian_sanitizer import (  # noqa: E402
     ContextTrimProcessor,
     PersianSanitizerProcessor,
 )
-from persian_voice.services.agy_llm_service import AgyLLMService  # noqa: E402
+from persian_voice.services.agy_llm_service import (  # noqa: E402
+    AgyLLMService,
+    ClaudeCodeLLMService,
+    CodexLLMService,
+)
 from persian_voice.services.approval_manager import get_approval_manager  # noqa: E402
 from persian_voice.services.harness_tools import (  # noqa: E402
     build_harness_system_prompt,
     build_harness_tools,
+)
+from persian_voice.services.model_manager import (  # noqa: E402
+    asr_model_id_for_language,
+    best_installed_tts_for_language,
+    is_asr_model_installed,
+    is_tts_model_installed,
 )
 from persian_voice.services.multi_tts_service import MultiModelTTSService  # noqa: E402
 from persian_voice.services.niagara_stt import (  # noqa: E402
@@ -122,13 +132,16 @@ class TolerantOpenAILLMService(OpenAILLMService):
         return client
 
 
+CLI_PROVIDERS = ("agy", "claude", "codex")
+
+
 def create_llm_service(
     config: PipelineConfig,
     *,
     settings: dict | None = None,
     system_prompt: str | None = None,
 ) -> LLMService:
-    """Create the configured LLM service (Local OpenAI, Custom OpenAI, or Antigravity `agy`)."""
+    """Create the configured LLM service (OpenAI base URL or headless CLI harness)."""
     llm_cfg = (settings or {}).get("llm") or {}
     provider = str(llm_cfg.get("provider") or "local").strip().lower()
 
@@ -144,6 +157,37 @@ def create_llm_service(
             timeout_secs=float(agy_cfg.get("timeout_secs") or 180.0),
             continue_session=bool(agy_cfg.get("continue_session", True)),
             dangerously_skip_permissions=bool(agy_cfg.get("dangerously_skip_permissions", False)),
+        )
+
+    if provider == "claude":
+        claude_cfg = llm_cfg.get("claude") or {}
+        workspace_dir = str(claude_cfg.get("workspace_dir") or config.project_root)
+        return ClaudeCodeLLMService(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt or config.system_prompt,
+            model=str(claude_cfg.get("model") or ""),
+            permission_mode=str(claude_cfg.get("permission_mode") or "acceptEdits"),
+            max_turns=int(claude_cfg.get("max_turns") or 10),
+            timeout_secs=float(claude_cfg.get("timeout_secs") or 180.0),
+            continue_session=bool(claude_cfg.get("continue_session", True)),
+            dangerously_skip_permissions=bool(
+                claude_cfg.get("dangerously_skip_permissions", False)
+            ),
+        )
+
+    if provider == "codex":
+        codex_cfg = llm_cfg.get("codex") or {}
+        workspace_dir = str(codex_cfg.get("workspace_dir") or config.project_root)
+        return CodexLLMService(
+            workspace_dir=workspace_dir,
+            system_prompt=system_prompt or config.system_prompt,
+            model=str(codex_cfg.get("model") or ""),
+            sandbox=str(codex_cfg.get("sandbox") or "workspace-write"),
+            timeout_secs=float(codex_cfg.get("timeout_secs") or 180.0),
+            continue_session=bool(codex_cfg.get("continue_session", True)),
+            dangerously_bypass_sandbox=bool(
+                codex_cfg.get("dangerously_bypass_sandbox", False)
+            ),
         )
 
     if provider == "custom":
@@ -194,8 +238,8 @@ async def prepare_session_tools(
 ) -> list[FunctionSchema]:
     """Build workspace coding, memory, web-fetch, and discovered MCP tools for a session."""
     provider = str((settings.get("llm") or {}).get("provider") or "local").strip().lower()
-    if provider == "agy":
-        # `agy` manages workspace and MCP tools natively inside its own CLI runtime.
+    if provider in CLI_PROVIDERS:
+        # Headless CLI harnesses (`agy`, `claude`, `codex`) manage workspace & MCP tools natively.
         return []
     return await build_harness_tools(settings, store, get_approval_manager())
 
@@ -222,7 +266,7 @@ def create_pipeline_task(
     tools: list[FunctionSchema] | None = None,
     settings_store: SettingsStore | None = None,
 ) -> PipelineTask:
-    """Assemble the bilingual Persian/English voice PipelineTask on a Pipecat transport."""
+    """Assemble the bilingual Persian/English voice PipelineTask on a WebRTC transport."""
     store = settings_store or get_settings_store(config.project_root)
     effective_settings = dict(settings if settings is not None else store.get_raw())
     active_language = normalize_language(
@@ -241,7 +285,7 @@ def create_pipeline_task(
         base_prompt,
         effective_settings,
         memory,
-        is_agy=(provider == "agy"),
+        is_agy=(provider in CLI_PROVIDERS),
         language=active_language,
     )
 
@@ -316,7 +360,7 @@ def create_pipeline_task(
 
     context_tools = (
         ToolsSchema(standard_tools=tools)
-        if tools and provider != "agy"
+        if tools and provider not in CLI_PROVIDERS
         else NOT_GIVEN
     )
     context = LLMContext(
@@ -375,7 +419,7 @@ def create_pipeline_task(
 
 
 async def bot(runner_args: RunnerArguments) -> None:
-    """Pipecat runner entrypoint invoked per client connection."""
+    """WebRTC runner entrypoint invoked per client connection."""
     if not isinstance(runner_args, SmallWebRTCRunnerArguments):
         raise TypeError(
             f"Expected SmallWebRTCRunnerArguments, got {type(runner_args).__name__}. "
@@ -445,13 +489,31 @@ def main() -> None:
 
     active_lang = store.get_language()
     registry = get_tts_registry(config)
-    _select_registry_for_language(registry, store, active_lang)
-    registry.preload()
-
-    if active_lang == "en":
-        get_shared_niagara_bundle(config)
+    selected_model, _ = _select_registry_for_language(registry, store, active_lang)
+    if not is_tts_model_installed(config.project_root, selected_model):
+        fallback = best_installed_tts_for_language(config.project_root, active_lang)
+        if fallback is not None:
+            selected_model, fb_voice = registry.select(fallback[0], fallback[1])
+            logger.info(
+                f"Configured TTS not installed; using available {selected_model}/{fb_voice}"
+            )
+    if is_tts_model_installed(config.project_root, selected_model):
+        registry.preload(selected_model)
     else:
-        get_shared_recognizer(config)
+        logger.warning(
+            f"TTS model '{selected_model}' is not downloaded yet; skipping preload until setup completes."
+        )
+
+    asr_id = asr_model_id_for_language(active_lang)
+    if is_asr_model_installed(config.project_root, asr_id):
+        if active_lang == "en":
+            get_shared_niagara_bundle(config)
+        else:
+            get_shared_recognizer(config)
+    else:
+        logger.warning(
+            f"ASR model '{asr_id}' is not downloaded yet; open the web UI to run first-time setup."
+        )
 
     host = args.host or config.host
     port = args.port or config.port

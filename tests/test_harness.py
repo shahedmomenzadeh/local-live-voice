@@ -99,8 +99,8 @@ def test_settings_store_persistence_masking_and_memory(tmp_path: Path):
     # Memory read/write/append.
     mem = reloaded.write_memory(instructions="Always speak Persian.", notes="Prefers short replies.")
     assert "Persian" in mem["instructions"]
-    reloaded.append_note("Project", "Using Pipecat")
-    assert "Using Pipecat" in reloaded.read_memory()["notes"]
+    reloaded.append_note("Project", "Using Voice Harness")
+    assert "Using Voice Harness" in reloaded.read_memory()["notes"]
 
 
 def test_parse_mcp_sse_and_stdio_roundtrip(tmp_path: Path):

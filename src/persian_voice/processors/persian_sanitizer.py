@@ -1,4 +1,4 @@
-"""Custom Pipecat FrameProcessors for Persian text sanitization and context trimming."""
+"""Custom FrameProcessors for Persian/English text sanitization and context trimming."""
 
 from __future__ import annotations
 

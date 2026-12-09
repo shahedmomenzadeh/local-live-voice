@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Download local ASR and all 4 Persian TTS models inside project directories."""
+"""Download selected (or all) local ASR and TTS models inside project directories."""
 
 from __future__ import annotations
 
-import os
+import argparse
 import sys
 from pathlib import Path
 
@@ -14,230 +14,127 @@ if str(SRC_DIR) not in sys.path:
 
 from persian_voice.env_setup import setup_local_env  # noqa: E402
 
-# Must run before importing huggingface_hub or ava_tts.
+# Must run before importing huggingface_hub, torch, or ava_tts.
 setup_local_env(PROJECT_ROOT)
 
-from ava_tts import Ava  # noqa: E402
-from huggingface_hub import snapshot_download  # noqa: E402
-
-ASR_REPO_ID = "Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx"
-ASR_FILES = (
-    "encoder.int8.onnx",
-    "decoder.int8.onnx",
-    "joiner.int8.onnx",
-    "tokens.txt",
+from persian_voice.services.model_manager import (  # noqa: E402
+    ASR_CATALOG,
+    download_asr_model,
+    download_tts_model,
+    is_asr_model_installed,
+    is_tts_model_installed,
+    recommended_models_for_language,
 )
-
-TTS_AVA_REPO_ID = "xmanii/Ava-82M"
-TINY_AVA_REPO_ID = "mehdi-hf/tiny-ava"
-TINY_AVA_FILES = (
-    "onnx/tiny-ava-v2.onnx",
-    "onnx/tiny-ava-v2.json",
-    "config_v2.json",
-)
-TINY_VOCA_REPO_ID = "oddadmix/tiny-voca-persian"
-TINY_VOCA_PATTERNS = (
-    "tiny-voca-persian.pt",
-    "config.json",
-    "code/**",
-)
-GOOYA_REPO_ID = "Reza2kn/Gooya-RizehPizeh-v2-exp"
-GOOYA_PATTERNS = (
-    "gooya_tts/**",
-    "frontend/**",
-    "acoustic.safetensors",
-    "vocoder.safetensors",
-    "gooya_config.json",
-)
-PERSIAN_G2P_TINY_REPO = "mehdi-hf/persian-g2p-tiny"
-PERSIAN_G2P_TINY_REV = "3f6994c82e52628fe948102a7009d281fc9aa99d"
-
-NIAGARA_REPO_ID = "abr-ai/niagara-84m-batch.en"
-NIAGARA_PATTERNS = (
-    "config.json",
-    "config.py",
-    "feature_extraction.py",
-    "model.py",
-    "preprocessor_config.json",
-    "sentencepiece_1024.model",
-    "tokenization.py",
-    "tokenizer_config.json",
-    "niagara-84m-batch.en-cpu.pt2",
-    "niagara-84m-batch.en-cuda.pt2",
-)
-
-KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
-KOKORO_VOICES = (
-    "af_heart",
-    "af_bella",
-    "af_sky",
-    "af_nova",
-    "am_adam",
-    "am_michael",
-    "bf_emma",
-    "bm_george",
-)
-KOKORO_PATTERNS = (
-    "config.json",
-    "kokoro-v1_0.pth",
-    *(f"voices/{v}.pt" for v in KOKORO_VOICES),
-)
+from persian_voice.services.tts_engines import TTS_CATALOG  # noqa: E402
 
 
-def _verify_files(base_dir: Path, files: tuple[str, ...], label: str) -> None:
-    for rel in files:
-        path = base_dir / rel
-        if not path.exists() or path.stat().st_size == 0:
-            raise FileNotFoundError(f"Expected non-empty {label} artifact missing: {path}")
-        size_mb = path.stat().st_size / (1024 * 1024)
-        print(f"  [OK] {rel} ({size_mb:.2f} MiB)")
+def _print_catalog(root: Path) -> None:
+    print("\nAvailable ASR Models:")
+    for spec in ASR_CATALOG:
+        status = "installed" if is_asr_model_installed(root, spec.id) else "not installed"
+        print(
+            f"  - {spec.id:<22} [{spec.language.upper()}] {spec.size_label:<10} ({status}) "
+            f"| Model Card: {spec.model_card_url}"
+        )
 
-
-def download_asr_model(root: Path) -> Path:
-    """Download Shenava-Rizeh v1.6 int8 transducer weights into ./models/asr/."""
-    target_dir = root / "models" / "asr" / "shenava-rizeh-v1.6"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {ASR_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=ASR_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(ASR_FILES),
-    )
-    _verify_files(target_dir, ASR_FILES, "ASR")
-    return target_dir
-
-
-def prewarm_ava_tts() -> None:
-    """Download and pre-warm xmanii/Ava-82M and Homo-GE2PE inside ./.cache/huggingface."""
-    cache_dir = Path(os.environ["AVA_CACHE_DIR"])
-    print(f"Pre-warming {TTS_AVA_REPO_ID} with cache_dir={cache_dir} ...")
-    ava = Ava.from_pretrained(TTS_AVA_REPO_ID, cache_dir=cache_dir)
-    gen = ava.generate("سلام")
-    print(
-        f"  [OK] Ava-82M ready (device={gen.device}, sample_rate={gen.sample_rate}, "
-        f"samples={len(gen.audio)})"
-    )
-
-
-def download_tiny_ava(root: Path) -> Path:
-    """Download mehdi-hf/tiny-ava v2 ONNX model into ./models/tts/tiny-ava/."""
-    target_dir = root / "models" / "tts" / "tiny-ava"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {TINY_AVA_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=TINY_AVA_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(TINY_AVA_FILES),
-    )
-    _verify_files(target_dir, TINY_AVA_FILES, "tiny-ava")
-    return target_dir
-
-
-def download_tiny_voca_persian(root: Path) -> Path:
-    """Download oddadmix/tiny-voca-persian into ./models/tts/tiny-voca-persian/."""
-    target_dir = root / "models" / "tts" / "tiny-voca-persian"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {TINY_VOCA_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=TINY_VOCA_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(TINY_VOCA_PATTERNS),
-    )
-    _verify_files(
-        target_dir,
-        ("tiny-voca-persian.pt", "config.json", "code/tiny_voca/infer.py"),
-        "tiny-voca-persian",
-    )
-    return target_dir
-
-
-def download_gooya_v2(root: Path) -> Path:
-    """Download Reza2kn/Gooya-RizehPizeh-v2-exp into ./models/tts/gooya-v2/."""
-    target_dir = root / "models" / "tts" / "gooya-v2"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {GOOYA_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=GOOYA_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(GOOYA_PATTERNS),
-    )
-    _verify_files(
-        target_dir,
-        (
-            "acoustic.safetensors",
-            "vocoder.safetensors",
-            "gooya_config.json",
-            "gooya_tts/runtime.py",
-            "frontend/model.safetensors",
-        ),
-        "gooya-v2",
-    )
-    return target_dir
-
-
-def prewarm_persian_g2p_tiny() -> None:
-    """Cache both main and pinned revisions of mehdi-hf/persian-g2p-tiny locally."""
-    for rev in (None, PERSIAN_G2P_TINY_REV):
-        label = rev or "main"
-        print(f"Caching {PERSIAN_G2P_TINY_REPO}@{label} ...")
-        snapshot_download(repo_id=PERSIAN_G2P_TINY_REPO, revision=rev)
-        print(f"  [OK] {PERSIAN_G2P_TINY_REPO}@{label}")
-
-
-def download_niagara_asr(root: Path) -> Path:
-    """Download abr-ai/niagara-84m-batch.en into ./models/asr/niagara-84m-batch.en/."""
-    target_dir = root / "models" / "asr" / "niagara-84m-batch.en"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {NIAGARA_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=NIAGARA_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(NIAGARA_PATTERNS),
-    )
-    _verify_files(target_dir, NIAGARA_PATTERNS, "Niagara ASR")
-    return target_dir
-
-
-def download_kokoro_en_tts(root: Path) -> Path:
-    """Download hexgrad/Kokoro-82M weights and curated voices into ./models/tts/kokoro-82m/."""
-    target_dir = root / "models" / "tts" / "kokoro-82m"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Downloading {KOKORO_REPO_ID} -> {target_dir} ...")
-    snapshot_download(
-        repo_id=KOKORO_REPO_ID,
-        local_dir=str(target_dir),
-        allow_patterns=list(KOKORO_PATTERNS),
-    )
-    _verify_files(target_dir, KOKORO_PATTERNS, "Kokoro-82M")
-    return target_dir
-
-
-def prewarm_voice_samples() -> None:
-    """Pre-generate cached 24 kHz WAV previews for all TTS models and voices."""
-    from persian_voice.config import PipelineConfig
-    from persian_voice.services.tts_engines import TTS_CATALOG, get_tts_registry
-
-    config = PipelineConfig.from_env(PROJECT_ROOT)
-    registry = get_tts_registry(config)
+    print("\nAvailable TTS Models:")
     for spec in TTS_CATALOG:
-        for voice in spec.voices:
-            wav_path = registry.get_or_create_sample_wav(spec.id, voice.id)
-            size_kb = wav_path.stat().st_size / 1024.0
-            print(f"  [SAMPLE OK] {spec.id}/{voice.id} -> {wav_path.name} ({size_kb:.1f} KiB)")
+        status = "installed" if is_tts_model_installed(root, spec.id) else "not installed"
+        langs = "+".join(l.upper() for l in spec.languages)
+        print(
+            f"  - {spec.id:<22} [{langs:<5}] {spec.size_label:<14} ({status}) "
+            f"| Model Card: {spec.model_card_url}"
+        )
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Selective downloader for Live Voice AI ASR & TTS models",
+    )
+    parser.add_argument(
+        "--language",
+        choices=("fa", "en", "both"),
+        default=None,
+        help="Download recommended ASR + TTS models for 'fa', 'en', or 'both'",
+    )
+    parser.add_argument(
+        "--asr",
+        nargs="*",
+        default=None,
+        help=f"ASR model IDs to download ({', '.join(s.id for s in ASR_CATALOG)})",
+    )
+    parser.add_argument(
+        "--tts",
+        nargs="*",
+        default=None,
+        help=f"TTS model IDs to download ({', '.join(s.id for s in TTS_CATALOG)})",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Download all ASR and TTS models",
+    )
+    parser.add_argument(
+        "--no-samples",
+        action="store_true",
+        help="Skip pre-generating WAV voice preview samples",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List all ASR/TTS models, install states, sizes, and HuggingFace Model Card URLs",
+    )
+    args = parser.parse_args()
     root = setup_local_env(PROJECT_ROOT)
-    download_asr_model(root)
-    download_niagara_asr(root)
-    prewarm_ava_tts()
-    download_tiny_ava(root)
-    download_tiny_voca_persian(root)
-    download_gooya_v2(root)
-    download_kokoro_en_tts(root)
-    prewarm_persian_g2p_tiny()
-    prewarm_voice_samples()
-    print("All ASR and TTS models downloaded and verified inside project directories.")
+
+    if args.list:
+        _print_catalog(root)
+        return
+
+    asr_ids: list[str] = []
+    tts_ids: list[str] = []
+
+    if args.all:
+        asr_ids = [s.id for s in ASR_CATALOG]
+        tts_ids = [s.id for s in TTS_CATALOG]
+    else:
+        if args.language:
+            rec_asr, rec_tts = recommended_models_for_language(args.language)
+            asr_ids.extend(rec_asr)
+            tts_ids.extend(rec_tts)
+        if args.asr:
+            for item in args.asr:
+                if item not in asr_ids:
+                    asr_ids.append(item)
+        if args.tts:
+            for item in args.tts:
+                if item not in tts_ids:
+                    tts_ids.append(item)
+
+    if not asr_ids and not tts_ids:
+        if sys.stdin.isatty():
+            from scripts.setup import main as setup_main
+
+            setup_main()
+            return
+        _print_catalog(root)
+        print("\nSpecify --language fa|en|both, --asr <id>..., --tts <id>..., or --all.")
+        return
+
+    for mid in asr_ids:
+        download_asr_model(root, mid, progress_cb=lambda msg: print(f"  {msg}"))
+        print(f"[OK] ASR ready: {mid}")
+
+    for mid in tts_ids:
+        download_tts_model(
+            root,
+            mid,
+            generate_samples=not args.no_samples,
+            progress_cb=lambda msg: print(f"  {msg}"),
+        )
+        print(f"[OK] TTS ready: {mid}")
+
+    print("Selected models downloaded and verified inside project directories.")
 
 
 if __name__ == "__main__":

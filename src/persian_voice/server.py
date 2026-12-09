@@ -22,12 +22,28 @@ from pipecat.transports.smallwebrtc.request_handler import (
 from pydantic import BaseModel, Field
 
 from persian_voice.config import PipelineConfig, SUPPORTED_LANGUAGES, normalize_language
-from persian_voice.services.agy_llm_service import check_agy_status, check_openai_endpoint
+from persian_voice.services.agy_llm_service import (
+    check_agy_status,
+    check_claude_status,
+    check_codex_status,
+    check_openai_endpoint,
+)
 from persian_voice.services.approval_manager import get_approval_manager
 from persian_voice.services.mcp_client import sync_mcp_server_to_agy, test_mcp_server
+from persian_voice.services.model_manager import (
+    ModelManager,
+    asr_model_id_for_language,
+    best_installed_tts_for_language,
+    get_model_manager,
+    is_asr_model_installed,
+    is_tts_model_installed,
+)
 from persian_voice.services.tts_engines import (
+    TTS_CATALOG,
+    TTSRegistry,
     default_tts_for_language,
     get_tts_registry,
+    validate_model_voice,
     voice_matches_language,
 )
 from persian_voice.settings_store import SettingsStore, get_settings_store
@@ -71,6 +87,22 @@ class ApprovalDecisionRequest(BaseModel):
     approved: bool
 
 
+class ModelsDownloadRequest(BaseModel):
+    asr: list[str] = Field(default_factory=list)
+    tts: list[str] = Field(default_factory=list)
+    generate_samples: bool = True
+
+
+class SetupCompleteRequest(BaseModel):
+    language: str = "fa"
+    llm: dict = Field(default_factory=dict)
+    enable_siftdog: bool = True
+    siftdog_url: str = ""
+    asr_models: list[str] = Field(default_factory=list)
+    tts_models: list[str] = Field(default_factory=list)
+    generate_samples: bool = True
+
+
 def _resolve_server_secrets(payload: MCPTestRequest, store: SettingsStore) -> dict:
     raw = store.get_raw()
     existing = next(
@@ -101,14 +133,23 @@ def _resolve_server_secrets(payload: MCPTestRequest, store: SettingsStore) -> di
     }
 
 
-def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
-    """Build the FastAPI app for the Live Orb UI, TTS picker API, Harness API, and SmallWebRTC."""
+def create_app(
+    settings_store: SettingsStore | None = None,
+    *,
+    tts_registry: TTSRegistry | None = None,
+    model_manager: ModelManager | None = None,
+) -> FastAPI:
+    """Build the FastAPI app for the Live Orb UI, TTS picker API, Model Manager, and SmallWebRTC."""
     store = settings_store or get_settings_store()
+    mgr = model_manager or get_model_manager(store.project_root)
     approvals = get_approval_manager()
     handler = SmallWebRTCRequestHandler(
         ice_servers=[IceServer(urls="stun:stun.l.google.com:19302")]
     )
     active_tasks: set[asyncio.Task[None]] = set()
+
+    def _get_registry() -> TTSRegistry:
+        return tts_registry if tts_registry is not None else get_tts_registry()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -121,7 +162,7 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
                 await asyncio.gather(*active_tasks, return_exceptions=True)
             await handler.close()
 
-    app = FastAPI(title="Persian Live Voice UI", lifespan=lifespan)
+    app = FastAPI(title="Live Voice AI", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
     @app.get("/health")
@@ -135,8 +176,12 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
         return FileResponse(WEB_DIR / "index.html")
 
     def _select_language_voice(lang: str) -> tuple[str, str]:
-        registry = get_tts_registry()
+        registry = _get_registry()
         model_id, voice_id = store.get_tts_for_language(lang)
+        if not is_tts_model_installed(registry.project_root, model_id):
+            best = best_installed_tts_for_language(registry.project_root, lang)
+            if best is not None:
+                model_id, voice_id = best
         try:
             return registry.select(model_id, voice_id)
         except KeyError:
@@ -146,24 +191,28 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
     def _schedule_language_preload(lang: str, model_id: str) -> None:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return
+        registry = _get_registry()
 
         async def _warm() -> None:
-            try:
-                cfg = PipelineConfig.from_env(store.project_root, reload_dotenv=False)
-                if lang == "en":
-                    from persian_voice.services.niagara_stt import get_shared_niagara_bundle
+            asr_id = asr_model_id_for_language(lang)
+            if is_asr_model_installed(store.project_root, asr_id):
+                try:
+                    cfg = PipelineConfig.from_env(store.project_root, reload_dotenv=False)
+                    if lang == "en":
+                        from persian_voice.services.niagara_stt import get_shared_niagara_bundle
 
-                    await asyncio.to_thread(get_shared_niagara_bundle, cfg)
-                else:
-                    from persian_voice.services.shenava_stt import get_shared_recognizer
+                        await asyncio.to_thread(get_shared_niagara_bundle, cfg)
+                    else:
+                        from persian_voice.services.shenava_stt import get_shared_recognizer
 
-                    await asyncio.to_thread(get_shared_recognizer, cfg)
-            except Exception as exc:
-                logger.warning(f"Background ASR preload failed for language={lang}: {exc}")
-            try:
-                await asyncio.to_thread(get_tts_registry().preload, model_id)
-            except Exception as exc:
-                logger.warning(f"Background TTS preload failed for {model_id}: {exc}")
+                        await asyncio.to_thread(get_shared_recognizer, cfg)
+                except Exception as exc:
+                    logger.warning(f"Background ASR preload failed for language={lang}: {exc}")
+            if is_tts_model_installed(registry.project_root, model_id):
+                try:
+                    await asyncio.to_thread(registry.preload, model_id)
+                except Exception as exc:
+                    logger.warning(f"Background TTS preload failed for {model_id}: {exc}")
 
         warm_task = asyncio.create_task(_warm())
         active_tasks.add(warm_task)
@@ -171,7 +220,7 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
 
     @app.get("/api/language")
     async def get_language():
-        registry = get_tts_registry()
+        registry = _get_registry()
         return {
             "language": store.get_language(),
             "active_model": registry.active_model_id,
@@ -195,19 +244,120 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
             "active_voice": voice_id,
         }
 
+    @app.get("/api/models/status")
+    async def get_models_status():
+        status = mgr.get_status()
+        status["setup_completed"] = bool(store.get_raw().get("setup_completed", False))
+        status["language"] = store.get_language()
+        return status
+
+    @app.post("/api/models/download", status_code=202)
+    async def download_models_api(payload: ModelsDownloadRequest):
+        try:
+            status = mgr.start_downloads(
+                payload.asr,
+                payload.tts,
+                generate_samples=payload.generate_samples,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        status["setup_completed"] = bool(store.get_raw().get("setup_completed", False))
+        status["language"] = store.get_language()
+        return status
+
+    @app.post("/api/setup/complete")
+    async def complete_setup(payload: SetupCompleteRequest):
+        raw_lang = (payload.language or "fa").strip().lower()
+        active_lang = "en" if raw_lang == "en" else "fa"
+
+        raw = store.get_raw()
+        tts_map = dict(raw.get("tts_by_language") or {})
+        chosen_tts = [str(m).strip() for m in payload.tts_models if str(m).strip()]
+        for lang_code in ("fa", "en"):
+            match = next(
+                (s for s in TTS_CATALOG if s.id in chosen_tts and lang_code in s.languages),
+                None,
+            )
+            if match is not None:
+                v = next(
+                    (vi.id for vi in match.voices if lang_code.upper() in vi.language.upper()),
+                    match.voices[0].id,
+                )
+                tts_map[lang_code] = {"model": match.id, "voice": v}
+
+        mcp_servers = list(raw.get("mcp_servers") or [])
+        default_url = (
+            payload.siftdog_url.strip()
+            or os.environ.get("SIFTDOG_MCP_URL", "http://127.0.0.1:8000/mcp")
+        )
+        siftdog_entry = next(
+            (m for m in mcp_servers if m.get("id") == "mcp-siftdog-default"),
+            None,
+        )
+        if siftdog_entry is None:
+            mcp_servers.insert(
+                0,
+                {
+                    "id": "mcp-siftdog-default",
+                    "name": "siftdog",
+                    "enabled": bool(payload.enable_siftdog),
+                    "transport": "http",
+                    "url": default_url,
+                    "headers": {},
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                },
+            )
+        else:
+            siftdog_entry["enabled"] = bool(payload.enable_siftdog)
+            if payload.siftdog_url.strip():
+                siftdog_entry["url"] = payload.siftdog_url.strip()
+
+        update_payload: dict = {
+            "setup_completed": True,
+            "language": active_lang,
+            "tts_by_language": tts_map,
+            "mcp_servers": mcp_servers,
+        }
+        if payload.llm:
+            update_payload["llm"] = payload.llm
+
+        updated_settings = store.update(update_payload)
+        try:
+            model_status = mgr.start_downloads(
+                payload.asr_models,
+                payload.tts_models,
+                generate_samples=payload.generate_samples,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        model_status["setup_completed"] = True
+        model_status["language"] = active_lang
+        return {"settings": updated_settings, "models": model_status}
+
     @app.get("/api/tts/models")
     async def list_tts_models():
-        catalog = get_tts_registry().serialize_catalog()
+        catalog = _get_registry().serialize_catalog()
         catalog["language"] = store.get_language()
+        catalog["setup_completed"] = bool(store.get_raw().get("setup_completed", False))
         return catalog
 
     @app.post("/api/tts/select")
     async def select_tts_voice(payload: TTSSelectRequest):
-        registry = get_tts_registry()
+        registry = _get_registry()
         try:
-            model_id, voice_id = registry.select(payload.model, payload.voice)
+            validate_model_voice(payload.model, payload.voice)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not is_tts_model_installed(registry.project_root, payload.model):
+            raise HTTPException(
+                status_code=409,
+                detail=f"TTS model '{payload.model}' is not downloaded yet. Download it first.",
+            )
+
+        model_id, voice_id = registry.select(payload.model, payload.voice)
 
         active_lang = store.get_language()
         if voice_matches_language(model_id, voice_id, active_lang):
@@ -235,11 +385,13 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
         model: str = Query(..., description="TTS model identifier"),
         voice: str = Query(..., description="Voice identifier within the model"),
     ):
-        registry = get_tts_registry()
+        registry = _get_registry()
         try:
             wav_path = await asyncio.to_thread(registry.get_or_create_sample_wav, model, voice)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception(f"Sample generation failed for {model}/{voice}: {exc}")
             raise HTTPException(status_code=500, detail=f"Sample synthesis error: {exc}") from exc
@@ -281,6 +433,14 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
     async def get_agy_status():
         return await check_agy_status()
 
+    @app.get("/api/llm/claude/status")
+    async def get_claude_status():
+        return await check_claude_status()
+
+    @app.get("/api/llm/codex/status")
+    async def get_codex_status():
+        return await check_codex_status()
+
     @app.post("/api/mcp/test")
     async def api_test_mcp(payload: MCPTestRequest):
         cfg = _resolve_server_secrets(payload, store)
@@ -313,6 +473,22 @@ def create_app(settings_store: SettingsStore | None = None) -> FastAPI:
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest):
         from persian_voice.pipeline import bot
+
+        body = request.request_data if isinstance(request.request_data, dict) else {}
+        req_lang = normalize_language(body.get("language") or store.get_language())
+        asr_id = asr_model_id_for_language(req_lang)
+        registry = _get_registry()
+        req_tts = str(body.get("tts_model") or registry.active_model_id)
+        if not is_asr_model_installed(store.project_root, asr_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"ASR model '{asr_id}' is not downloaded yet. Complete Setup or download it in Settings -> Models.",
+            )
+        if not is_tts_model_installed(registry.project_root, req_tts):
+            raise HTTPException(
+                status_code=409,
+                detail=f"TTS model '{req_tts}' is not downloaded yet. Download it in the Voice picker or Settings -> Models.",
+            )
 
         session_id = str(uuid.uuid4())
 

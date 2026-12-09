@@ -1,4 +1,4 @@
-"""Custom Pipecat STTService backed by Shenava-Rizeh v1.6 (sherpa-onnx CPU)."""
+"""Custom STTService backed by Shenava-Rizeh v1.6 (sherpa-onnx CPU)."""
 
 from __future__ import annotations
 
