@@ -3,45 +3,88 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Live Voice AI</title>
+  <title>Seda Live Voice</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body data-state="idle">
-  <main class="stage">
-    <div id="langToggle" class="lang-switcher" role="group" aria-label="Voice Language">
-      <button id="langFaBtn" type="button" class="lang-pill-btn is-active" data-lang="fa" aria-pressed="true">فارسی · FA</button>
-      <button id="langEnBtn" type="button" class="lang-pill-btn" data-lang="en" aria-pressed="false">English · EN</button>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" fill="none" aria-hidden="true">
+        <circle cx="14" cy="14" r="12" stroke="currentColor" stroke-width="1.5" opacity="0.24" />
+        <circle cx="14" cy="14" r="6" fill="#0047FF" />
+        <path d="M14 2v4M14 22v4M2 14h4M22 14h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.55" />
+      </svg>
+      <h1 class="brand-title">Seda</h1>
     </div>
 
-    <section class="orb-section" aria-label="Live Voice Orb">
+    <div id="langToggle" class="lang-switcher" role="group" aria-label="Voice language">
+      <button id="langFaBtn" type="button" class="lang-pill-btn is-active" data-lang="fa" aria-pressed="true">فارسی</button>
+      <button id="langEnBtn" type="button" class="lang-pill-btn" data-lang="en" aria-pressed="false">English</button>
+    </div>
+
+    <nav class="topbar-actions" aria-label="Studio controls">
+      <button id="voiceBtn" type="button" class="top-action-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="voiceModal">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12h2M6 8v8M10 5v14M14 8v8M18 10v4M22 12h-2" />
+        </svg>
+        <span id="voiceBtnLabel" class="btn-label">Ava</span>
+      </button>
+
+      <button id="settingsBtn" type="button" class="top-action-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+        </svg>
+        <span id="llmBtnLabel" class="btn-label">Local</span>
+      </button>
+
+      <button id="logBtn" type="button" class="top-action-btn" aria-expanded="false" aria-controls="logDrawer">
+        <span class="btn-icon-wrap">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="8" y1="13" x2="16" y2="13" />
+            <line x1="8" y1="17" x2="13" y2="17" />
+          </svg>
+          <span id="logBadge" class="unread-dot" hidden></span>
+        </span>
+        <span class="btn-label">Transcript</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="stage">
+    <section class="orb-section" aria-label="Acoustic monitor">
       <div class="orb-ambient" aria-hidden="true"></div>
-      <canvas id="orbCanvas" width="640" height="640" aria-label="Voice activity visualizer"></canvas>
+      <canvas id="orbCanvas" width="680" height="680" aria-label="Voice activity visualizer"></canvas>
       <div id="toolStatusPill" class="tool-status-pill" hidden aria-live="polite">
-        <span class="tool-pulse-dot" aria-hidden="true"></span>
-        <span id="toolStatusText">Working…</span>
+        <span id="toolStatusText">Working...</span>
       </div>
       <p id="statusLabel" class="status-label" aria-live="polite">Ready</p>
     </section>
 
     <div id="approvalBanner" class="approval-banner" hidden role="alertdialog" aria-labelledby="approvalTitle">
       <div class="approval-copy">
-        <strong id="approvalTitle">Approval Required</strong>
+        <strong id="approvalTitle">Approval required</strong>
         <code id="approvalCommand" class="approval-cmd"></code>
         <span id="approvalReason" class="approval-reason"></span>
       </div>
       <div class="approval-actions">
-        <button id="approveBtn" type="button" class="drawer-btn drawer-btn--approve">Approve</button>
+        <button id="approveBtn" type="button" class="drawer-btn drawer-btn--accent">Approve</button>
         <button id="denyBtn" type="button" class="drawer-btn drawer-btn--deny">Deny</button>
       </div>
     </div>
 
-    <section class="controls-dock" aria-label="Voice and Text Controls">
+    <section class="controls-dock" aria-label="Voice and message controls">
       <form id="textForm" class="text-pill" autocomplete="off">
         <input
           id="textInput"
           type="text"
           dir="auto"
-          placeholder="پیام بنویسید... / Type a message..."
+          placeholder="پیام بنویسید..."
           disabled
           aria-label="Send a text message"
         />
@@ -54,126 +97,83 @@
       </form>
 
       <div class="action-row">
-        <button id="voiceBtn" type="button" class="action-btn action-btn--ghost" aria-haspopup="dialog" aria-expanded="false" aria-controls="voiceModal">
-          <span class="btn-icon">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 12h2" />
-              <path d="M6 8v8" />
-              <path d="M10 5v14" />
-              <path d="M14 8v8" />
-              <path d="M18 10v4" />
-              <path d="M22 12h-2" />
-            </svg>
-          </span>
-          <span id="voiceBtnLabel" class="btn-label">Ava</span>
-        </button>
-
-        <button id="settingsBtn" type="button" class="action-btn action-btn--ghost" aria-haspopup="dialog" aria-expanded="false" aria-controls="settingsModal">
-          <span class="btn-icon">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-            </svg>
-          </span>
-          <span id="llmBtnLabel" class="btn-label">Local</span>
-        </button>
-
-        <button id="logBtn" type="button" class="action-btn action-btn--ghost" aria-expanded="false" aria-controls="logDrawer">
-          <span class="btn-icon">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="8" y1="13" x2="16" y2="13" />
-              <line x1="8" y1="17" x2="13" y2="17" />
-            </svg>
-            <span id="logBadge" class="unread-dot" hidden></span>
-          </span>
-          <span class="btn-label">Log</span>
-        </button>
-
         <button id="connectBtn" type="button" class="action-btn action-btn--primary">
-          <span class="btn-icon">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          </span>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+          </svg>
           <span class="btn-label">Connect</span>
         </button>
 
         <button id="muteBtn" type="button" class="action-btn action-btn--ghost" disabled aria-pressed="false">
-          <span class="btn-icon" id="muteIconWrap">
-            <svg id="micOnIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-            <svg id="micOffIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-              <line x1="2" y1="2" x2="22" y2="22" />
-              <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
-              <path d="M5 10v2a7 7 0 0 0 12 5" />
-              <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
-              <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          </span>
+          <svg id="micOnIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+          </svg>
+          <svg id="micOffIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <line x1="2" y1="2" x2="22" y2="22" />
+            <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+            <path d="M5 10v2a7 7 0 0 0 12 5" />
+            <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+            <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+          </svg>
           <span class="btn-label" id="muteLabel">Mute</span>
         </button>
 
         <button id="disconnectBtn" type="button" class="action-btn action-btn--danger" disabled>
-          <span class="btn-icon">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
-              <line x1="22" y1="2" x2="16" y2="8" />
-              <line x1="16" y1="2" x2="22" y2="8" />
-            </svg>
-          </span>
-          <span class="btn-label">Disconnect</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
+            <line x1="22" y1="2" x2="16" y2="8" />
+            <line x1="16" y1="2" x2="22" y2="8" />
+          </svg>
+          <span class="btn-label">End call</span>
         </button>
       </div>
     </section>
   </main>
 
-  <!-- Gemini-Style Voice & Model Picker Modal -->
+  <!-- Voice & Model Picker Sheet -->
   <div id="voiceBackdrop" class="modal-backdrop" hidden></div>
   <section id="voiceModal" class="voice-modal" role="dialog" aria-modal="true" aria-labelledby="voiceModalTitle" hidden>
     <header class="voice-modal-header">
       <div>
-        <h2 id="voiceModalTitle">Choose a Voice <span id="voiceLangBadge" class="voice-lang-badge">FA</span></h2>
-        <p id="modelSubtitle" class="voice-modal-subtitle">Select a TTS model and click a voice to preview &amp; activate</p>
+        <h2 id="voiceModalTitle">Choose a voice (<span id="voiceLangBadge">FA</span>)</h2>
+        <p id="modelSubtitle" class="voice-modal-subtitle">Select a speech synthesizer and click any voice to preview and activate.</p>
       </div>
-      <button id="closeVoiceBtn" type="button" class="drawer-btn" aria-label="Close voice picker">✕</button>
+      <button id="closeVoiceBtn" type="button" class="drawer-btn" aria-label="Close voice picker">Close</button>
     </header>
 
-    <div id="modelTabs" class="model-tabs" role="tablist" aria-label="TTS Models"></div>
+    <div id="modelTabs" class="model-tabs" role="tablist" aria-label="TTS models"></div>
 
     <div id="modelInfoBar" class="model-info-bar">
       <div class="model-info-meta">
-        <span id="modelSizeBadge" class="voice-pill">~350 MB</span>
-        <span id="modelInstalledBadge" class="status-pill status-pill--neutral">Checking…</span>
+        <span id="modelSizeBadge" class="meta-text">~350 MB</span>
+        <span id="modelInstalledBadge" class="status-pill status-pill--neutral">Checking</span>
       </div>
-      <a id="modelCardLink" class="model-card-link" href="https://huggingface.co/xmanii/Ava-82M" target="_blank" rel="noopener noreferrer">Model Card ↗</a>
+      <a id="modelCardLink" class="model-card-link" href="https://huggingface.co/xmanii/Ava-82M" target="_blank" rel="noopener noreferrer">Model card ↗</a>
     </div>
 
     <div id="voiceDownloadBanner" class="model-download-banner" hidden>
       <div class="model-download-copy">
         <strong id="voiceDownloadTitle">Model not downloaded</strong>
-        <span id="voiceDownloadDesc" class="muted-label">Download this TTS model to preview &amp; activate its voices.</span>
+        <span id="voiceDownloadDesc" class="muted-label">Download this TTS model to preview and activate its voices.</span>
         <div id="voiceDownloadProgressWrap" class="download-progress-wrap" hidden>
           <div class="download-progress-bar"><div id="voiceDownloadProgressFill" class="download-progress-fill"></div></div>
           <span id="voiceDownloadPercent" class="download-progress-meta">0%</span>
         </div>
       </div>
       <div class="check-row">
-        <button id="voiceDownloadBtn" type="button" class="drawer-btn drawer-btn--accent">Download Model</button>
+        <button id="voiceDownloadBtn" type="button" class="drawer-btn drawer-btn--accent">Download model</button>
         <span id="voiceDownloadPill" class="status-pill status-pill--neutral" hidden></span>
       </div>
     </div>
 
     <div id="asrMissingBanner" class="model-download-banner asr-missing-banner" hidden>
       <div class="model-download-copy">
-        <strong id="asrMissingTitle">Speech recognition (ASR) model missing</strong>
+        <strong id="asrMissingTitle">Speech recognition model missing</strong>
         <span id="asrMissingDesc" class="muted-label">Download the ASR model for this language to enable voice input.</span>
         <div id="asrMissingProgressWrap" class="download-progress-wrap" hidden>
           <div class="download-progress-bar"><div id="asrMissingProgressFill" class="download-progress-fill"></div></div>
@@ -188,32 +188,31 @@
     <div id="voiceGrid" class="voice-grid" role="list"></div>
   </section>
 
-  <!-- LLM Backend, MCP Search & Agent Harness Settings Modal -->
+  <!-- Studio Settings Sheet -->
   <div id="settingsBackdrop" class="modal-backdrop" hidden></div>
   <section id="settingsModal" class="voice-modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" hidden>
     <header class="voice-modal-header">
       <div>
-        <h2 id="settingsModalTitle">LLM, MCP &amp; Agent Harness</h2>
-        <p class="voice-modal-subtitle">Changes persist across server restarts and apply on next Connect</p>
+        <h2 id="settingsModalTitle">Studio settings</h2>
+        <p class="voice-modal-subtitle">Configuration persists across restarts and takes effect on the next call.</p>
       </div>
-      <button id="closeSettingsBtn" type="button" class="drawer-btn" aria-label="Close settings">✕</button>
+      <button id="closeSettingsBtn" type="button" class="drawer-btn" aria-label="Close settings">Close</button>
     </header>
 
-    <div class="settings-tabs" role="tablist" aria-label="Settings Sections">
-      <button type="button" class="settings-tab is-active" data-settings-tab="llm" role="tab" aria-selected="true">LLM Backend</button>
-      <button type="button" class="settings-tab" data-settings-tab="mcp" role="tab" aria-selected="false">MCP Servers</button>
-      <button type="button" class="settings-tab" data-settings-tab="asr" role="tab" aria-selected="false">ASR Models</button>
-      <button type="button" class="settings-tab" data-settings-tab="tts" role="tab" aria-selected="false">TTS Models</button>
-      <button type="button" class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">Harness &amp; Memory</button>
+    <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+      <button type="button" class="settings-tab is-active" data-settings-tab="llm" role="tab" aria-selected="true">LLM backend</button>
+      <button type="button" class="settings-tab" data-settings-tab="mcp" role="tab" aria-selected="false">MCP servers</button>
+      <button type="button" class="settings-tab" data-settings-tab="asr" role="tab" aria-selected="false">ASR models</button>
+      <button type="button" class="settings-tab" data-settings-tab="tts" role="tab" aria-selected="false">TTS models</button>
+      <button type="button" class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">Harness &amp; memory</button>
     </div>
 
     <div class="settings-body">
-      <!-- Tab 1: LLM Backend -->
       <div class="settings-panel" data-settings-panel="llm">
-        <div class="provider-switch provider-switch--five" role="radiogroup" aria-label="LLM Provider">
-          <button type="button" class="provider-pill is-active" data-provider="local">Local Server</button>
+        <div class="provider-switch provider-switch--five" role="radiogroup" aria-label="LLM provider">
+          <button type="button" class="provider-pill is-active" data-provider="local">Local server</button>
           <button type="button" class="provider-pill" data-provider="custom">Custom API</button>
-          <button type="button" class="provider-pill" data-provider="agy">Antigravity (AGY)</button>
+          <button type="button" class="provider-pill" data-provider="agy">Antigravity</button>
           <button type="button" class="provider-pill" data-provider="claude">Claude Code</button>
           <button type="button" class="provider-pill" data-provider="codex">Codex</button>
         </div>
@@ -222,16 +221,16 @@
           <div class="field-grid">
             <label class="field-label">
               <span>Base URL</span>
-              <input id="localBaseUrl" type="url" class="field-input" placeholder="http://192.168.1.40:8888/v1" />
+              <input id="localBaseUrl" type="url" class="field-input" placeholder="http://127.0.0.1:8888/v1" />
             </label>
             <label class="field-label">
-              <span>Model</span>
+              <span>Model identifier</span>
               <input id="localModel" type="text" class="field-input" placeholder="unsloth/gemma-4-E2B-it-GGUF:UD-IQ3_XXS" />
             </label>
             <label class="field-label field-label--full">
-              <span>API Key <em id="localKeyHint" class="key-badge"></em></span>
+              <span>API key <em id="localKeyHint" class="key-badge"></em></span>
               <div class="input-row">
-                <input id="localApiKey" type="password" class="field-input" placeholder="Enter new key or leave blank to keep saved" autocomplete="off" />
+                <input id="localApiKey" type="password" class="field-input" placeholder="Leave blank to keep saved key" autocomplete="off" />
                 <button id="clearLocalKeyBtn" type="button" class="drawer-btn">Clear</button>
               </div>
             </label>
@@ -240,12 +239,12 @@
               <input id="localTemp" type="number" step="0.05" min="0" max="2" class="field-input" />
             </label>
             <label class="field-label">
-              <span>Max Tokens</span>
+              <span>Max tokens</span>
               <input id="localMaxTokens" type="number" step="32" min="32" max="32768" class="field-input" />
             </label>
           </div>
           <div class="check-row">
-            <button id="checkLocalBtn" type="button" class="drawer-btn drawer-btn--accent">Check Local Endpoint</button>
+            <button id="checkLocalBtn" type="button" class="drawer-btn drawer-btn--accent">Verify endpoint</button>
             <span id="localCheckStatus" class="status-pill status-pill--neutral">Not checked</span>
           </div>
         </div>
@@ -253,19 +252,19 @@
         <div id="llmPanelCustom" class="subpanel" hidden>
           <div class="field-grid">
             <label class="field-label field-label--full">
-              <span>Custom Base URL (OpenAI-compatible)</span>
-              <input id="customBaseUrl" type="url" class="field-input" placeholder="https://api.openai.com/v1 or https://openrouter.ai/api/v1" />
+              <span>Custom Base URL (OpenAI compatible)</span>
+              <input id="customBaseUrl" type="url" class="field-input" placeholder="https://api.openai.com/v1" />
             </label>
             <label class="field-label field-label--full">
-              <span>API Key <em id="customKeyHint" class="key-badge"></em></span>
+              <span>API key <em id="customKeyHint" class="key-badge"></em></span>
               <div class="input-row">
-                <input id="customApiKey" type="password" class="field-input" placeholder="sk-... (saved encrypted/masked across restarts)" autocomplete="off" />
+                <input id="customApiKey" type="password" class="field-input" placeholder="sk-... (stored masked across restarts)" autocomplete="off" />
                 <button id="clearCustomKeyBtn" type="button" class="drawer-btn">Clear</button>
               </div>
             </label>
             <label class="field-label field-label--full">
-              <span>Model ID</span>
-              <input id="customModel" type="text" list="customModelsDatalist" class="field-input" placeholder="e.g. gpt-4o-mini, deepseek-chat, claude-sonnet-4" />
+              <span>Model identifier</span>
+              <input id="customModel" type="text" list="customModelsDatalist" class="field-input" placeholder="gpt-4o-mini, deepseek-chat" />
               <datalist id="customModelsDatalist"></datalist>
             </label>
             <label class="field-label">
@@ -273,34 +272,34 @@
               <input id="customTemp" type="number" step="0.05" min="0" max="2" class="field-input" />
             </label>
             <label class="field-label">
-              <span>Max Tokens</span>
+              <span>Max tokens</span>
               <input id="customMaxTokens" type="number" step="32" min="32" max="32768" class="field-input" />
             </label>
           </div>
           <div class="check-row">
-            <button id="checkCustomBtn" type="button" class="drawer-btn drawer-btn--accent">Check Connection &amp; Fetch Models</button>
+            <button id="checkCustomBtn" type="button" class="drawer-btn drawer-btn--accent">Verify &amp; fetch models</button>
             <span id="customCheckStatus" class="status-pill status-pill--neutral">Not checked</span>
           </div>
         </div>
 
         <div id="llmPanelAgy" class="subpanel" hidden>
           <div id="agyDockerWarn" class="docker-cli-warn" hidden>
-            <strong>Running inside Docker:</strong> Host CLI binaries like <code>agy</code> are outside the container. Use an OpenAI-compatible URL above, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>agy</code> are outside the container. Use Local server or Custom API above, or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
           </div>
           <div class="check-row">
-            <button id="checkAgyBtn" type="button" class="drawer-btn drawer-btn--accent">Check AGY Auth &amp; Models</button>
+            <button id="checkAgyBtn" type="button" class="drawer-btn drawer-btn--accent">Verify AGY auth &amp; models</button>
             <span id="agyAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
           </div>
           <pre id="agyQuotaBox" class="quota-box" hidden></pre>
           <div class="field-grid">
             <label class="field-label">
-              <span>AGY Model</span>
+              <span>AGY model</span>
               <select id="agyModelSelect" class="field-input">
-                <option value="">Default (CLI default)</option>
+                <option value="">Default CLI model</option>
               </select>
             </label>
             <label class="field-label">
-              <span>Execution Mode</span>
+              <span>Execution mode</span>
               <select id="agyModeSelect" class="field-input">
                 <option value="accept-edits">accept-edits</option>
                 <option value="auto">auto</option>
@@ -308,7 +307,7 @@
               </select>
             </label>
             <label class="field-label">
-              <span>Effort</span>
+              <span>Reasoning effort</span>
               <select id="agyEffortSelect" class="field-input">
                 <option value="">Default</option>
                 <option value="low">low</option>
@@ -318,36 +317,36 @@
               </select>
             </label>
             <label class="field-label">
-              <span>Turn Timeout (sec)</span>
+              <span>Turn timeout (seconds)</span>
               <input id="agyTimeoutSecs" type="number" min="15" max="900" class="field-input" />
             </label>
             <label class="field-label field-label--full">
-              <span>Workspace Directory</span>
+              <span>Workspace directory</span>
               <input id="agyWorkspaceDir" type="text" class="field-input" />
             </label>
           </div>
           <div class="toggle-grid">
-            <label class="toggle-item"><input id="agyContinueSession" type="checkbox" /> Continue AGY conversation across voice turns</label>
+            <label class="toggle-item"><input id="agyContinueSession" type="checkbox" /> Continue AGY thread across voice turns</label>
             <label class="toggle-item"><input id="agySkipPermissions" type="checkbox" /> Pass <code>--dangerously-skip-permissions</code></label>
           </div>
         </div>
 
         <div id="llmPanelClaude" class="subpanel" hidden>
           <div id="claudeDockerWarn" class="docker-cli-warn" hidden>
-            <strong>Running inside Docker:</strong> Host CLI binaries like <code>claude</code> are outside the container. Use an OpenAI-compatible URL, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>claude</code> are outside the container. Use an OpenAI-compatible URL, or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
           </div>
           <div class="check-row">
-            <button id="checkClaudeBtn" type="button" class="drawer-btn drawer-btn--accent">Check Claude CLI Auth</button>
+            <button id="checkClaudeBtn" type="button" class="drawer-btn drawer-btn--accent">Verify Claude CLI auth</button>
             <span id="claudeAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
           </div>
-          <p class="muted-label">Optional headless CLI harness (<code>claude -p</code>). Not bundled — install Claude Code separately if you have a subscription or <code>ANTHROPIC_API_KEY</code>.</p>
+          <p class="muted-label">Optional headless CLI harness (<code>claude -p</code>). Not bundled; requires your own Claude subscription or <code>ANTHROPIC_API_KEY</code>.</p>
           <div class="field-grid">
             <label class="field-label">
-              <span>Claude Model (blank = default)</span>
+              <span>Claude model (blank uses default)</span>
               <input id="claudeModelInput" type="text" class="field-input" placeholder="sonnet, opus, or haiku" />
             </label>
             <label class="field-label">
-              <span>Permission Mode</span>
+              <span>Permission mode</span>
               <select id="claudePermissionModeSelect" class="field-input">
                 <option value="acceptEdits">acceptEdits</option>
                 <option value="default">default</option>
@@ -357,15 +356,15 @@
               </select>
             </label>
             <label class="field-label">
-              <span>Max Turns</span>
+              <span>Max turns</span>
               <input id="claudeMaxTurns" type="number" min="1" max="50" class="field-input" />
             </label>
             <label class="field-label">
-              <span>Turn Timeout (sec)</span>
+              <span>Turn timeout (seconds)</span>
               <input id="claudeTimeoutSecs" type="number" min="15" max="900" class="field-input" />
             </label>
             <label class="field-label field-label--full">
-              <span>Workspace Directory</span>
+              <span>Workspace directory</span>
               <input id="claudeWorkspaceDir" type="text" class="field-input" />
             </label>
           </div>
@@ -377,20 +376,20 @@
 
         <div id="llmPanelCodex" class="subpanel" hidden>
           <div id="codexDockerWarn" class="docker-cli-warn" hidden>
-            <strong>Running inside Docker:</strong> Host CLI binaries like <code>codex</code> are outside the container. Use an OpenAI-compatible URL, or run <code>docker compose up -d searxng siftdog</code> and start <code>voice-app</code> natively on your host.
+            <strong>Running inside Docker:</strong> Host CLI binaries like <code>codex</code> are outside the container. Use an OpenAI-compatible URL, or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
           </div>
           <div class="check-row">
-            <button id="checkCodexBtn" type="button" class="drawer-btn drawer-btn--accent">Check Codex CLI Auth</button>
+            <button id="checkCodexBtn" type="button" class="drawer-btn drawer-btn--accent">Verify Codex CLI auth</button>
             <span id="codexAuthBadge" class="status-pill status-pill--neutral">Unchecked</span>
           </div>
-          <p class="muted-label">Optional headless CLI harness (<code>codex exec --json</code>). Not bundled — install OpenAI Codex CLI separately if you have a Codex account or <code>OPENAI_API_KEY</code>.</p>
+          <p class="muted-label">Optional headless CLI harness (<code>codex exec --json</code>). Not bundled; requires your own Codex account or <code>OPENAI_API_KEY</code>.</p>
           <div class="field-grid">
             <label class="field-label">
-              <span>Codex Model (blank = default)</span>
-              <input id="codexModelInput" type="text" class="field-input" placeholder="gpt-5-codex, o3, or blank" />
+              <span>Codex model (blank uses default)</span>
+              <input id="codexModelInput" type="text" class="field-input" placeholder="gpt-5-codex, o3" />
             </label>
             <label class="field-label">
-              <span>Sandbox Policy</span>
+              <span>Sandbox policy</span>
               <select id="codexSandboxSelect" class="field-input">
                 <option value="workspace-write">workspace-write</option>
                 <option value="read-only">read-only</option>
@@ -398,11 +397,11 @@
               </select>
             </label>
             <label class="field-label">
-              <span>Turn Timeout (sec)</span>
+              <span>Turn timeout (seconds)</span>
               <input id="codexTimeoutSecs" type="number" min="15" max="900" class="field-input" />
             </label>
-            <label class="field-label">
-              <span>Workspace Directory</span>
+            <label class="field-label field-label--full">
+              <span>Workspace directory</span>
               <input id="codexWorkspaceDir" type="text" class="field-input" />
             </label>
           </div>
@@ -413,18 +412,17 @@
         </div>
       </div>
 
-      <!-- Tab 2: MCP Servers -->
       <div class="settings-panel" data-settings-panel="mcp" hidden>
         <div class="mcp-preset-row">
-          <span class="muted-label">Quick Presets:</span>
-          <button type="button" id="presetNeuralSearchBtn" class="drawer-btn">Siftdog Search MCP (Bundled)</button>
+          <span class="muted-label">Presets:</span>
+          <button type="button" id="presetNeuralSearchBtn" class="drawer-btn">Siftdog Search MCP</button>
           <button type="button" id="presetDuckDuckGoBtn" class="drawer-btn">DuckDuckGo Stdio</button>
         </div>
 
         <div id="mcpList" class="mcp-list"></div>
 
         <div class="subpanel mcp-add-box">
-          <h3>Add MCP Server</h3>
+          <h3>Add MCP server</h3>
           <div class="field-grid">
             <label class="field-label">
               <span>Name</span>
@@ -433,8 +431,8 @@
             <label class="field-label">
               <span>Transport</span>
               <select id="mcpNewTransport" class="field-input">
-                <option value="http">HTTP (Streamable MCP)</option>
-                <option value="stdio">Stdio (CLI command)</option>
+                <option value="http">HTTP streamable MCP</option>
+                <option value="stdio">Stdio command</option>
               </select>
             </label>
             <label id="mcpUrlRow" class="field-label field-label--full">
@@ -450,92 +448,89 @@
               <input id="mcpNewCommand" type="text" class="field-input" placeholder="uvx" />
             </label>
             <label id="mcpArgsRow" class="field-label" hidden>
-              <span>Args</span>
+              <span>Arguments</span>
               <input id="mcpNewArgs" type="text" class="field-input" placeholder="duckduckgo-mcp-server" />
             </label>
             <label id="mcpEnvRow" class="field-label field-label--full" hidden>
-              <span>Env JSON (optional)</span>
+              <span>Environment JSON (optional)</span>
               <input id="mcpNewEnv" type="text" class="field-input" placeholder='{"BRAVE_API_KEY": "..."}' />
             </label>
           </div>
           <div class="check-row">
-            <button id="mcpAddBtn" type="button" class="drawer-btn drawer-btn--accent">Add MCP Server</button>
-            <button id="mcpTestDraftBtn" type="button" class="drawer-btn">Test Draft</button>
+            <button id="mcpAddBtn" type="button" class="drawer-btn drawer-btn--accent">Add server</button>
+            <button id="mcpTestDraftBtn" type="button" class="drawer-btn">Test configuration</button>
             <span id="mcpDraftStatus" class="status-pill status-pill--neutral">Ready</span>
           </div>
         </div>
       </div>
 
-      <!-- Tab 3: ASR Models -->
       <div class="settings-panel" data-settings-panel="asr" hidden>
-        <div class="check-row" style="justify-content: space-between;">
-          <span id="asrManagerSummary" class="muted-label">Speech recognition (ASR) models by language</span>
-          <button id="openSetupWizardBtn" type="button" class="drawer-btn drawer-btn--accent">Open Setup Wizard</button>
+        <div class="section-bar">
+          <span id="asrManagerSummary" class="muted-label">Speech recognition models by language</span>
+          <button id="openSetupWizardBtn" type="button" class="drawer-btn drawer-btn--accent">Open setup wizard</button>
         </div>
         <div id="settingsAsrList" class="models-manager-list"></div>
       </div>
 
-      <!-- Tab 4: TTS Models -->
       <div class="settings-panel" data-settings-panel="tts" hidden>
-        <div class="check-row" style="justify-content: space-between;">
-          <span id="ttsManagerSummary" class="muted-label">Text-to-Speech (TTS) models &amp; Model Cards</span>
-          <button id="openSetupWizardFromTtsBtn" type="button" class="drawer-btn drawer-btn--accent">Open Setup Wizard</button>
+        <div class="section-bar">
+          <span id="ttsManagerSummary" class="muted-label">Neural voices and HuggingFace model cards</span>
+          <button id="openSetupWizardFromTtsBtn" type="button" class="drawer-btn drawer-btn--accent">Open setup wizard</button>
         </div>
         <div id="settingsTtsList" class="models-manager-list"></div>
       </div>
 
-      <!-- Tab 5: Harness & Memory -->
       <div class="settings-panel" data-settings-panel="harness" hidden>
         <div class="field-grid">
           <label class="field-label field-label--full">
-            <span>Agent Workspace Directory</span>
+            <span>Agent workspace directory</span>
             <input id="harnessWorkspaceDir" type="text" class="field-input" />
           </label>
         </div>
         <div class="toggle-grid">
-          <label class="toggle-item"><input id="harnessEnabled" type="checkbox" /> Enable coding, search &amp; memory harness tools</label>
-          <label class="toggle-item"><input id="harnessAllowShell" type="checkbox" /> Allow shell commands (<code>run_command</code>)</label>
-          <label class="toggle-item"><input id="harnessRequireApproval" type="checkbox" /> Ask approval before risky commands (<code>git push</code>, <code>rm -rf</code>, etc.)</label>
-          <label class="toggle-item"><input id="harnessMemoryEnabled" type="checkbox" /> Inject persistent memory (<code>instructions.md</code> &amp; <code>notes.md</code>)</label>
-          <label class="toggle-item"><input id="harnessSpokenUpdates" type="checkbox" /> Speak brief status cues during long tool calls</label>
+          <label class="toggle-item"><input id="harnessEnabled" type="checkbox" /> Enable workspace coding, search, and memory tools</label>
+          <label class="toggle-item"><input id="harnessAllowShell" type="checkbox" /> Allow shell execution (<code>run_command</code>)</label>
+          <label class="toggle-item"><input id="harnessRequireApproval" type="checkbox" /> Require confirmation before destructive commands</label>
+          <label class="toggle-item"><input id="harnessMemoryEnabled" type="checkbox" /> Inject persistent memory (<code>instructions.md</code> and <code>notes.md</code>)</label>
+          <label class="toggle-item"><input id="harnessSpokenUpdates" type="checkbox" /> Speak brief cues during long tool runs</label>
         </div>
 
-        <div class="field-grid memory-grid">
+        <div class="field-grid">
           <label class="field-label field-label--full">
-            <span>Standing Instructions (<code>instructions.md</code>)</span>
-            <textarea id="memoryInstructions" rows="3" class="field-input field-textarea" dir="auto" placeholder="Always run pytest after edits; keep answers concise..."></textarea>
+            <span>Standing instructions (<code>instructions.md</code>)</span>
+            <textarea id="memoryInstructions" rows="3" class="field-input field-textarea" dir="auto" placeholder="Always run tests after edits; keep spoken replies concise..."></textarea>
           </label>
           <label class="field-label field-label--full">
-            <span>Persistent Agent Notes (<code>notes.md</code>)</span>
-            <textarea id="memoryNotes" rows="4" class="field-input field-textarea" dir="auto" placeholder="Facts or preferences remembered across sessions..."></textarea>
+            <span>Saved agent notes (<code>notes.md</code>)</span>
+            <textarea id="memoryNotes" rows="4" class="field-input field-textarea" dir="auto" placeholder="Preferences and facts remembered across sessions..."></textarea>
           </label>
         </div>
       </div>
     </div>
 
     <footer class="settings-footer">
-      <span id="settingsSaveStatus" class="status-pill status-pill--neutral">Saved settings loaded</span>
+      <span id="settingsSaveStatus" class="status-pill status-pill--neutral">Settings ready</span>
       <div class="settings-footer-actions">
-        <button id="saveSettingsBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; Apply</button>
+        <button id="saveSettingsBtn" type="button" class="drawer-btn drawer-btn--accent">Save and apply</button>
       </div>
     </footer>
   </section>
 
-  <!-- First-Run Interactive Setup Wizard Modal -->
+  <!-- First-Run Interactive Setup Sheet -->
   <div id="setupBackdrop" class="modal-backdrop" hidden></div>
   <section id="setupModal" class="voice-modal settings-modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="setupModalTitle" hidden>
     <header class="voice-modal-header">
       <div>
-        <h2 id="setupModalTitle">Welcome to Live Voice AI — Setup</h2>
-        <p class="voice-modal-subtitle">Select your language, download only the models you want, and pick an LLM backend</p>
+        <h2 id="setupModalTitle">Set up Seda Live Voice</h2>
+        <p class="voice-modal-subtitle">Select your spoken language, download only the models you need, and connect an LLM backend.</p>
       </div>
-      <button id="closeSetupBtn" type="button" class="drawer-btn" aria-label="Close setup">✕</button>
+      <button id="closeSetupBtn" type="button" class="drawer-btn" aria-label="Close setup">Close</button>
     </header>
 
     <div class="settings-body">
       <div class="subpanel">
-        <h3>1. Choose Voice Language</h3>
-        <div class="provider-switch" role="radiogroup" aria-label="Setup Language">
+        <h3>Voice language</h3>
+        <div class="provider-switch" role="radiogroup" aria-label="Setup language">
           <button type="button" id="setupLangFa" class="provider-pill is-active" data-setup-lang="fa">Persian (FA)</button>
           <button type="button" id="setupLangEn" class="provider-pill" data-setup-lang="en">English (EN)</button>
           <button type="button" id="setupLangBoth" class="provider-pill" data-setup-lang="both">Both (FA + EN)</button>
@@ -543,26 +538,26 @@
       </div>
 
       <div class="subpanel">
-        <h3>2. Speech Recognition (ASR) Models</h3>
+        <h3>Speech recognition models</h3>
         <div id="setupAsrList" class="setup-model-grid"></div>
       </div>
 
       <div class="subpanel">
-        <h3>3. Text-to-Speech (TTS) Models</h3>
+        <h3>Text to speech models</h3>
         <div id="setupTtsList" class="setup-model-grid"></div>
       </div>
 
       <div class="subpanel">
-        <h3>4. LLM Backend &amp; Search MCP</h3>
+        <h3>Language model and search</h3>
         <div class="field-grid">
           <label class="field-label field-label--full">
-            <span>LLM Provider</span>
+            <span>LLM provider</span>
             <select id="setupProviderSelect" class="field-input">
-              <option value="local">Local OpenAI-compatible Server (llama.cpp / vLLM / Ollama)</option>
-              <option value="custom">Custom OpenAI-compatible API (Base URL + Key)</option>
-              <option value="agy">Antigravity CLI (agy headless)</option>
-              <option value="claude">Claude Code CLI (claude headless — bring your own install)</option>
-              <option value="codex">OpenAI Codex CLI (codex headless — bring your own install)</option>
+              <option value="local">Local OpenAI-compatible server (llama.cpp, vLLM, Ollama)</option>
+              <option value="custom">Custom OpenAI-compatible API (Base URL + API key)</option>
+              <option value="agy">Antigravity CLI (headless agy)</option>
+              <option value="claude">Claude Code CLI (headless, bring your own install)</option>
+              <option value="codex">OpenAI Codex CLI (headless, bring your own install)</option>
             </select>
           </label>
           <label id="setupBaseUrlRow" class="field-label">
@@ -570,45 +565,45 @@
             <input id="setupBaseUrl" type="url" class="field-input" placeholder="http://host.docker.internal:8888/v1" />
           </label>
           <label id="setupModelRow" class="field-label">
-            <span>Model ID (optional for CLI)</span>
-            <input id="setupModel" type="text" list="setupModelsDatalist" class="field-input" placeholder="e.g. gpt-4o-mini or gemma-4" />
+            <span>Model identifier</span>
+            <input id="setupModel" type="text" list="setupModelsDatalist" class="field-input" placeholder="gpt-4o-mini or gemma-4" />
             <datalist id="setupModelsDatalist"></datalist>
           </label>
           <label id="setupApiKeyRow" class="field-label field-label--full">
-            <span>API Key (optional)</span>
+            <span>API key (optional)</span>
             <input id="setupApiKey" type="password" class="field-input" placeholder="sk-..." autocomplete="off" />
           </label>
         </div>
         <div id="setupCheckApiRow" class="check-row">
-          <button id="setupCheckLlmBtn" type="button" class="drawer-btn drawer-btn--accent">Check Connection &amp; Fetch Models</button>
+          <button id="setupCheckLlmBtn" type="button" class="drawer-btn drawer-btn--accent">Check connection &amp; fetch models</button>
           <span id="setupCheckLlmStatus" class="status-pill status-pill--neutral">Not checked</span>
         </div>
         <div id="setupCheckCliRow" class="check-row" hidden>
-          <button id="setupCheckCliBtn" type="button" class="drawer-btn drawer-btn--accent">Check CLI Availability</button>
+          <button id="setupCheckCliBtn" type="button" class="drawer-btn drawer-btn--accent">Check CLI availability</button>
           <span id="setupCheckCliStatus" class="status-pill status-pill--neutral">Unchecked</span>
         </div>
         <div id="setupDockerCliWarn" class="docker-cli-warn" hidden>
-          <strong>Note (Docker Container):</strong> Host CLI agents (<code>agy</code>, <code>claude</code>, <code>codex</code>) are not installed inside this container. For Docker usage, choose <strong>Local Server</strong> or <strong>Custom API</strong> — or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
+          <strong>Note (Docker container):</strong> Host CLI agents (<code>agy</code>, <code>claude</code>, <code>codex</code>) are not installed inside this container. For Docker usage, choose <strong>Local server</strong> or <strong>Custom API</strong>, or run Siftdog in Docker and start <code>voice-app</code> natively on your host.
         </div>
         <p id="setupCliHint" class="muted-label" hidden></p>
-        <label class="toggle-item"><input id="setupEnableSiftdog" type="checkbox" checked /> Enable bundled Siftdog + SearXNG Search MCP server</label>
+        <label class="toggle-item"><input id="setupEnableSiftdog" type="checkbox" checked /> Enable bundled Siftdog + SearXNG web search MCP server</label>
       </div>
     </div>
 
     <footer class="settings-footer">
-      <span id="setupStatusText" class="status-pill status-pill--neutral">Select models and click Save &amp; Download</span>
+      <span id="setupStatusText" class="status-pill status-pill--neutral">Choose your options to begin</span>
       <div class="settings-footer-actions">
-        <button id="setupSubmitBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; Download Selected</button>
+        <button id="setupSubmitBtn" type="button" class="drawer-btn drawer-btn--accent">Save &amp; download selected</button>
       </div>
     </footer>
   </section>
 
-  <aside id="logDrawer" class="log-drawer" aria-label="Conversation and System Log" aria-hidden="true">
+  <aside id="logDrawer" class="log-drawer" aria-label="Conversation transcript" aria-hidden="true">
     <header class="log-header">
-      <h2>Session Log</h2>
+      <h2>Session transcript</h2>
       <div class="log-header-actions">
         <button id="clearLogBtn" type="button" class="drawer-btn">Clear</button>
-        <button id="closeLogBtn" type="button" class="drawer-btn" aria-label="Close log">✕</button>
+        <button id="closeLogBtn" type="button" class="drawer-btn" aria-label="Close transcript">Close</button>
       </div>
     </header>
     <div id="logEntries" class="log-entries" role="log" aria-live="polite"></div>

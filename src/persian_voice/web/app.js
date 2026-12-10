@@ -24,6 +24,10 @@ class OrbRenderer {
     this.botAnalyser = null;
     this.freqBuf = new Uint8Array(128);
     this._raf = null;
+    this.reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
   setState(nextState) {
@@ -80,66 +84,120 @@ class OrbRenderer {
     const h = canvas.height;
     const cx = w / 2;
     const cy = h / 2;
+    const minDim = Math.min(w, h);
 
     if (this.state === "speaking") {
       const live = this._readAnalyserEnergy(this.botAnalyser);
-      this.targetEnergy = Math.max(live, 0.24 + 0.14 * Math.sin(t * 6.5));
+      this.targetEnergy = Math.max(live, 0.28 + 0.12 * Math.sin(t * 6.0));
     } else if (this.state === "working") {
-      this.targetEnergy = 0.42 + 0.16 * Math.sin(t * 7.2);
+      this.targetEnergy = 0.36 + 0.1 * Math.sin(t * 6.5);
     } else if (this.state === "listening") {
       const live = this._readAnalyserEnergy(this.micAnalyser);
-      this.targetEnergy = Math.max(live, 0.08 + 0.04 * Math.sin(t * 2.8));
-    } else if (this.state === "thinking") {
-      this.targetEnergy = 0.28 + 0.12 * Math.sin(t * 4.5);
-    } else if (this.state === "connecting") {
-      this.targetEnergy = 0.2 + 0.12 * Math.sin(t * 5.2);
+      this.targetEnergy = Math.max(live, 0.08 + 0.03 * Math.sin(t * 2.5));
+    } else if (this.state === "thinking" || this.state === "connecting") {
+      this.targetEnergy = 0.22 + 0.08 * Math.sin(t * 4.2);
     } else if (this.state === "muted") {
-      this.targetEnergy = 0.03;
+      this.targetEnergy = 0.0;
     } else {
-      this.targetEnergy = 0.06 + 0.03 * Math.sin(t * 1.6);
+      this.targetEnergy = 0.03;
     }
 
     const lerpRate = this.targetEnergy > this.energy ? 14 : 6;
     this.energy += (this.targetEnergy - this.energy) * Math.min(1, dt * lerpRate);
 
+    const motionScale = this.reducedMotion ? 0 : 1;
     const speed =
       this.state === "speaking"
         ? 2.8 + this.energy * 3.0
-        : this.state === "thinking"
-          ? 2.6
+        : this.state === "thinking" || this.state === "working"
+          ? 2.4
           : this.state === "connecting"
-            ? 2.2
+            ? 2.1
             : this.state === "listening"
-              ? 1.4 + this.energy * 2.0
-              : 0.75;
-    this.phase += dt * speed;
+              ? 1.5 + this.energy * 2.0
+              : 0.45;
+    this.phase += dt * speed * motionScale;
 
     ctx.clearRect(0, 0, w, h);
 
-    const baseR = Math.min(w, h) * (0.34 + this.energy * 0.045);
-    const wobbleAmp =
-      this.state === "muted"
-        ? baseR * 0.012
-        : baseR * (0.025 + this.energy * 0.085);
-
-    const halo = ctx.createRadialGradient(cx, cy, baseR * 0.65, cx, cy, baseR * 1.42);
-    const haloAlpha = this.state === "muted" ? 0.14 : 0.28 + this.energy * 0.36;
-    halo.addColorStop(0, `rgba(56, 189, 248, ${haloAlpha})`);
-    halo.addColorStop(0.55, `rgba(37, 99, 235, ${haloAlpha * 0.48})`);
-    halo.addColorStop(1, "rgba(4, 7, 17, 0)");
-    ctx.fillStyle = halo;
+    // Architectural calibration reticle & 24 precision ticks
+    const reticleR = minDim * 0.44;
+    ctx.save();
+    ctx.strokeStyle = "rgba(17, 22, 34, 0.09)";
+    ctx.lineWidth = Math.max(1, minDim * 0.0025);
     ctx.beginPath();
-    ctx.arc(cx, cy, baseR * 1.42, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(cx, cy, reticleR, 0, Math.PI * 2);
+    ctx.stroke();
 
-    const points = 72;
+    const tickCount = 24;
+    for (let i = 0; i < tickCount; i += 1) {
+      const a = (i / tickCount) * Math.PI * 2;
+      const major = i % 6 === 0;
+      const rIn = reticleR - minDim * (major ? 0.022 : 0.011);
+      ctx.strokeStyle = major ? "rgba(17, 22, 34, 0.22)" : "rgba(17, 22, 34, 0.1)";
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn);
+      ctx.lineTo(cx + Math.cos(a) * reticleR, cy + Math.sin(a) * reticleR);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const isMuted = this.state === "muted";
+    const baseR = minDim * (0.275 + this.energy * 0.038);
+    const wobbleAmp = isMuted
+      ? 0
+      : motionScale * baseR * (0.015 + this.energy * 0.08);
+
+    // Expanding acoustic resonance waves for active listening / speaking / working
+    if (!isMuted && this.state !== "idle") {
+      const ringCount = this.state === "speaking" ? 2 : 1;
+      for (let idx = 0; idx < ringCount; idx += 1) {
+        const ringPhase = (this.phase * 0.25 + idx * 0.5) % 1;
+        const ringR = baseR * (1.08 + ringPhase * (0.28 + this.energy * 0.18));
+        const ringAlpha = (1 - ringPhase) * (0.16 + this.energy * 0.28);
+        ctx.save();
+        ctx.strokeStyle = `rgba(0, 71, 255, ${ringAlpha.toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, minDim * 0.004);
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Cobalt arc sweep for connecting / thinking
+    if (this.state === "connecting" || this.state === "thinking" || this.state === "working") {
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 71, 255, 0.65)";
+      ctx.lineWidth = Math.max(2, minDim * 0.006);
+      ctx.lineCap = "round";
+      const arcStart = this.phase * 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, reticleR, arcStart, arcStart + Math.PI * 0.45);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Soft cast shadow on alabaster canvas
+    ctx.save();
+    const shadow = ctx.createRadialGradient(cx, cy + baseR * 0.14, baseR * 0.45, cx, cy + baseR * 0.18, baseR * 1.28);
+    shadow.addColorStop(0, isMuted ? "rgba(17, 22, 34, 0.12)" : "rgba(0, 71, 255, 0.2)");
+    shadow.addColorStop(1, "rgba(244, 245, 247, 0)");
+    ctx.fillStyle = shadow;
+    ctx.beginPath();
+    ctx.arc(cx, cy + baseR * 0.12, baseR * 1.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Main sculptural harmonic sphere
+    const points = 84;
     ctx.save();
     ctx.beginPath();
     for (let i = 0; i <= points; i += 1) {
       const angle = (i / points) * Math.PI * 2;
-      const n1 = Math.sin(angle * 3 + this.phase * 1.3);
-      const n2 = Math.cos(angle * 5 - this.phase * 1.9) * 0.55;
-      const n3 = Math.sin(angle * 7 + this.phase * 2.6) * 0.25;
+      const n1 = Math.sin(angle * 3 + this.phase * 1.25);
+      const n2 = Math.cos(angle * 5 - this.phase * 1.8) * 0.52;
+      const n3 = Math.sin(angle * 7 + this.phase * 2.4) * 0.22;
       const r = baseR + wobbleAmp * (n1 + n2 + n3) * 0.55;
       const x = cx + Math.cos(angle) * r;
       const y = cy + Math.sin(angle) * r;
@@ -148,101 +206,45 @@ class OrbRenderer {
     }
     ctx.closePath();
 
-    const baseGrad = ctx.createRadialGradient(
-      cx - baseR * 0.25,
-      cy - baseR * 0.28,
-      baseR * 0.1,
+    const sphereGrad = ctx.createRadialGradient(
+      cx - baseR * 0.3,
+      cy - baseR * 0.32,
+      baseR * 0.08,
       cx,
       cy,
-      baseR * 1.15
+      baseR * 1.12
     );
-    if (this.state === "muted") {
-      baseGrad.addColorStop(0, "#3b5998");
-      baseGrad.addColorStop(0.55, "#1e3a6d");
-      baseGrad.addColorStop(1, "#0b1736");
+    if (isMuted) {
+      sphereGrad.addColorStop(0, "#94a3b8");
+      sphereGrad.addColorStop(0.55, "#64748b");
+      sphereGrad.addColorStop(1, "#334155");
     } else {
-      baseGrad.addColorStop(0, "#bae6fd");
-      baseGrad.addColorStop(0.28, "#38bdf8");
-      baseGrad.addColorStop(0.65, "#2563eb");
-      baseGrad.addColorStop(1, "#0a2463");
+      sphereGrad.addColorStop(0, "#76a8ff");
+      sphereGrad.addColorStop(0.32, "#1a5cff");
+      sphereGrad.addColorStop(0.74, "#0047ff");
+      sphereGrad.addColorStop(1, "#002999");
     }
-    ctx.fillStyle = baseGrad;
+    ctx.fillStyle = sphereGrad;
     ctx.fill();
 
     ctx.clip();
 
-    const swirlScale = 0.35 + this.energy * 0.45;
-    const clouds = [
-      {
-        ox: Math.cos(this.phase * 0.9) * baseR * swirlScale,
-        oy: Math.sin(this.phase * 1.1) * baseR * swirlScale,
-        r: baseR * 0.95,
-        color: this.state === "muted" ? "rgba(100, 149, 237, 0.25)" : "rgba(125, 211, 252, 0.55)",
-      },
-      {
-        ox: Math.cos(-this.phase * 1.25 + 2.1) * baseR * swirlScale * 0.9,
-        oy: Math.sin(-this.phase * 0.85 + 1.2) * baseR * swirlScale * 0.9,
-        r: baseR * 0.85,
-        color: this.state === "muted" ? "rgba(59, 130, 246, 0.2)" : "rgba(59, 130, 246, 0.62)",
-      },
-      {
-        ox: Math.sin(this.phase * 1.5 + 4.0) * baseR * 0.28,
-        oy: Math.cos(this.phase * 1.35 + 3.2) * baseR * 0.28,
-        r: baseR * (0.52 + this.energy * 0.28),
-        color: this.state === "muted" ? "rgba(148, 163, 184, 0.16)" : "rgba(224, 242, 254, 0.52)",
-      },
-    ];
-
-    ctx.globalCompositeOperation = "screen";
-    for (const c of clouds) {
-      const g = ctx.createRadialGradient(cx + c.ox, cy + c.oy, 0, cx + c.ox, cy + c.oy, c.r);
-      g.addColorStop(0, c.color);
-      g.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx + c.ox, cy + c.oy, c.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.globalCompositeOperation = "source-over";
-    const highlight = ctx.createRadialGradient(
-      cx - baseR * 0.34,
-      cy - baseR * 0.38,
-      baseR * 0.04,
-      cx - baseR * 0.28,
-      cy - baseR * 0.32,
-      baseR * 0.58
+    // Inner optical highlight
+    const spec = ctx.createRadialGradient(
+      cx - baseR * 0.32,
+      cy - baseR * 0.36,
+      baseR * 0.02,
+      cx - baseR * 0.25,
+      cy - baseR * 0.28,
+      baseR * 0.62
     );
-    highlight.addColorStop(0, "rgba(255, 255, 255, 0.52)");
-    highlight.addColorStop(0.5, "rgba(186, 230, 253, 0.14)");
-    highlight.addColorStop(1, "rgba(255, 255, 255, 0)");
-    ctx.fillStyle = highlight;
+    spec.addColorStop(0, "rgba(255, 255, 255, 0.55)");
+    spec.addColorStop(0.5, "rgba(255, 255, 255, 0.12)");
+    spec.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = spec;
     ctx.beginPath();
-    ctx.arc(cx - baseR * 0.24, cy - baseR * 0.26, baseR * 0.65, 0, Math.PI * 2);
+    ctx.arc(cx - baseR * 0.25, cy - baseR * 0.28, baseR * 0.65, 0, Math.PI * 2);
     ctx.fill();
-
-    ctx.restore();
-
-    ctx.save();
-    ctx.strokeStyle =
-      this.state === "muted"
-        ? "rgba(148, 163, 184, 0.25)"
-        : `rgba(186, 230, 253, ${0.32 + this.energy * 0.38})`;
-    ctx.lineWidth = Math.max(1.5, w * 0.004);
-    ctx.beginPath();
-    for (let i = 0; i <= points; i += 1) {
-      const angle = (i / points) * Math.PI * 2;
-      const n1 = Math.sin(angle * 3 + this.phase * 1.3);
-      const n2 = Math.cos(angle * 5 - this.phase * 1.9) * 0.55;
-      const n3 = Math.sin(angle * 7 + this.phase * 2.6) * 0.25;
-      const r = baseR + wobbleAmp * (n1 + n2 + n3) * 0.55;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.stroke();
     ctx.restore();
   }
 }
@@ -542,7 +544,7 @@ class VoiceClient {
       this.activeVoiceId = data.active_voice;
       this.viewedModelId = data.active_model;
       this._syncLanguageUi();
-      const note = this.connected ? " — reconnect to apply new ASR & prompt" : "";
+      const note = this.connected ? " (reconnect to apply new ASR and prompt)" : "";
       this.addLog(
         "system",
         `Language switched to ${this.activeLanguage === "en" ? "English (Niagara ASR + Kokoro-82M)" : "Persian (Shenava ASR + Ava)"}${note}`
@@ -697,15 +699,11 @@ class VoiceClient {
       nameEl.className = "voice-name";
       nameEl.textContent = voice.name;
 
-      const genderPill = document.createElement("span");
-      genderPill.className = `voice-pill voice-pill--${voice.gender.toLowerCase()}`;
-      genderPill.textContent = voice.gender;
+      const metaEl = document.createElement("span");
+      metaEl.className = "voice-meta";
+      metaEl.textContent = `${voice.gender} · ${voice.language}`;
 
-      const langPill = document.createElement("span");
-      langPill.className = "voice-pill";
-      langPill.textContent = voice.language;
-
-      titleRow.append(nameEl, genderPill, langPill);
+      titleRow.append(nameEl, metaEl);
 
       const descEl = document.createElement("div");
       descEl.className = "voice-desc";
@@ -1055,7 +1053,7 @@ class VoiceClient {
     switch (msg.type) {
       case "bot-ready":
         this._setUiState(this.muted ? "muted" : "listening");
-        this.addLog("system", "Connected — ready for voice or text");
+        this.addLog("system", "Connected: ready for voice or text");
         break;
 
       case "user-started-speaking":
@@ -1169,7 +1167,7 @@ class VoiceClient {
 
     const summary = document.createElement("summary");
     const dur = data.duration_ms != null ? ` · ${data.duration_ms}ms` : "";
-    summary.textContent = `${data.phase === "error" ? "⚠" : "⚙"} ${data.tool || "tool"} — ${data.summary || ""}${dur}`;
+    summary.textContent = `${data.phase === "error" ? "⚠" : "⚙"} ${data.tool || "tool"}: ${data.summary || ""}${dur}`;
 
     const pre = document.createElement("pre");
     pre.className = "tool-log-preview";
@@ -1552,10 +1550,10 @@ class VoiceClient {
         hint.textContent = "Runs headless `agy -p`. Verify authentication with the button above or in Settings -> LLM Backend.";
       } else if (p === "claude") {
         hint.hidden = false;
-        hint.textContent = "Optional headless `claude -p`. Not installed by default — bring your own Claude subscription or ANTHROPIC_API_KEY.";
+        hint.textContent = "Optional headless `claude -p`. Not installed by default; bring your own Claude subscription or ANTHROPIC_API_KEY.";
       } else {
         hint.hidden = false;
-        hint.textContent = "Optional headless `codex exec --json`. Not installed by default — bring your own Codex account or OPENAI_API_KEY.";
+        hint.textContent = "Optional headless `codex exec --json`. Not installed by default; bring your own Codex account or OPENAI_API_KEY.";
       }
     };
     this._syncSetupProviderFields = syncSetupProviderFields;
@@ -1734,16 +1732,13 @@ class VoiceClient {
     title.className = "setup-model-title";
     const nameSpan = document.createElement("span");
     nameSpan.textContent = item.name;
-    const sizePill = document.createElement("span");
-    sizePill.className = "voice-pill";
-    sizePill.textContent = item.size_label || item.params_label;
     const langTag = Array.isArray(item.languages)
       ? item.languages.map((l) => l.toUpperCase()).join("+")
       : String(item.language || "").toUpperCase();
-    const langPill = document.createElement("span");
-    langPill.className = "voice-pill";
-    langPill.textContent = langTag;
-    title.append(nameSpan, langPill, sizePill);
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "meta-text";
+    metaSpan.textContent = `${langTag} · ${item.size_label || item.params_label}`;
+    title.append(nameSpan, metaSpan);
 
     const dl = item.download || {};
     const dlBusy = dl.state === "downloading" || dl.state === "queued";
@@ -1778,13 +1773,13 @@ class VoiceClient {
     const actions = document.createElement("div");
     actions.className = "setup-model-actions";
 
-    if (item.model_card_url) {
+      if (item.model_card_url) {
       const link = document.createElement("a");
       link.href = item.model_card_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.className = "model-card-link";
-      link.textContent = "Model Card ↗";
+      link.textContent = "Model card ↗";
       actions.appendChild(link);
     }
 
@@ -1922,7 +1917,7 @@ class VoiceClient {
       await this._loadTtsCatalog();
       if (this.modelsStatus.any_downloading) {
         this._ensureModelPolling();
-        this._setPill(this.setupStatusText, "ok", "Downloads running — watch status above");
+        this._setPill(this.setupStatusText, "ok", "Downloads running, progress shown above");
       } else {
         this._setPill(this.setupStatusText, "ok", "Setup saved and models ready");
       }
